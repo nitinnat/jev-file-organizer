@@ -454,21 +454,50 @@ def apply_saved(
 @app.command("undo")
 def undo_saved(
     plan_id: Annotated[
-        str | None, typer.Argument(help="Applied plan ID; defaults to the latest applied plan.")
+        str | None,
+        typer.Argument(help="Plan ID; defaults to an interrupted plan, else the last applied."),
     ] = None,
     path: PlanPath = Path("."),
     verbose: Verbose = False,
 ) -> None:
-    """Reverse an applied plan if none of its moved files changed."""
+    """Reverse an applied plan, or recover an interrupted one."""
     configure_logging(verbose)
     try:
         result = plan_store(validated_root(path)).undo(plan_id)
     except PlanError as error:
         plan_error(error)
+    if result.get("rolled_back"):
+        console.print(
+            f"[green]Rolled back the interrupted apply of plan {result['id']}; "
+            "it is a preview again.[/green]"
+        )
+        return
     console.print(
         f"[green]Undid plan {result['id']}:[/green] {result['moves']} moves, "
         f"{result['folders']} empty folders removed."
     )
+
+
+@app.command("plans")
+def list_plans(path: PlanPath = Path("."), verbose: Verbose = False) -> None:
+    """List saved plans for a folder, newest first."""
+    configure_logging(verbose)
+    root = validated_root(path)
+    documents = list(plan_store(root).documents())
+    if not documents:
+        console.print(f"No saved plans for {root}.")
+        return
+    table = Table(title="Plans", header_style="bold cyan")
+    for column in ("Plan ID", "Created", "Status", "Moves"):
+        table.add_column(column)
+    for document in documents:
+        table.add_row(
+            document["id"],
+            f"{datetime.fromisoformat(document['created_at']).astimezone():%Y-%m-%d %H:%M}",
+            document["status"],
+            str(sum(item["status"] == DecisionStatus.MOVE for item in document["decisions"])),
+        )
+    console.print(table)
 
 
 @app.command("evaluate")
@@ -610,6 +639,14 @@ def run(
 
     root = validated_root(path)
     validate_threshold(threshold)
+    store = plan_store(root)
+    if interrupted := store.interrupted():
+        plan_error(
+            PlanError(
+                f"plan {interrupted['id']} was interrupted while {interrupted['status']}; "
+                f"run jfo undo {interrupted['id']} to recover it first"
+            )
+        )
     api_key = require_api_key()
     privacy = privacy_policy(root)
     classifier = JevClassifier(api_key, model, privacy, concurrency)
@@ -651,7 +688,6 @@ def run(
         err_console.print(
             f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"
         )
-    store = plan_store(root)
     plan_id = store.create(
         result.decisions,
         result.proposed_folders,
@@ -853,6 +889,7 @@ def render_plan(root: Path, decisions: list[Decision], apply: bool) -> None:
         DecisionStatus.NO_MATCH: "dim",
         DecisionStatus.LOW_CONFIDENCE: "yellow",
         DecisionStatus.COLLISION: "red",
+        DecisionStatus.MISSING: "red",
     }
     for decision in decisions:
         destination = (

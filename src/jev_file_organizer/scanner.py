@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from pathlib import Path
 
 from .models import FolderBatch
@@ -12,6 +13,13 @@ IGNORED_DIRECTORIES = {".git", ".jfo", ".venv", "__pycache__"}
 IGNORED_FILES = {".jfo-cache.json", ".jfo.toml"}
 
 
+STAGING_FOLDER = re.compile(r"\.jfo-[0-9a-f]{8}")
+
+
+def ignored(name: str) -> bool:
+    return name in IGNORED_DIRECTORIES or STAGING_FOLDER.fullmatch(name) is not None
+
+
 def child_folders(parent: Path, include_hidden: bool = False) -> tuple[Path, ...]:
     if not parent.is_dir():
         return ()
@@ -21,7 +29,7 @@ def child_folders(parent: Path, include_hidden: bool = False) -> tuple[Path, ...
         for path in sorted(parent.iterdir())
         if path.is_dir()
         and not path.is_symlink()
-        and path.name not in IGNORED_DIRECTORIES
+        and not ignored(path.name)
         and path.resolve() not in excluded
         and (include_hidden or not path.name.startswith("."))
     )
@@ -30,7 +38,8 @@ def child_folders(parent: Path, include_hidden: bool = False) -> tuple[Path, ...
 def creatable(path: Path, include_hidden: bool = False) -> bool:
     return (
         not os.path.lexists(path)
-        and path.name not in IGNORED_DIRECTORIES | IGNORED_FILES
+        and not ignored(path.name)
+        and path.name not in IGNORED_FILES
         and (include_hidden or not path.name.startswith("."))
     )
 
@@ -51,7 +60,7 @@ def scan(
         directory_names[:] = sorted(
             name
             for name in directory_names
-            if name not in IGNORED_DIRECTORIES
+            if not ignored(name)
             and (include_hidden or not name.startswith("."))
             and not (parent_path / name).is_symlink()
             and (parent_path / name).resolve() not in excluded

@@ -9,6 +9,7 @@ class DecisionStatus(StrEnum):
     LOW_CONFIDENCE = "low_confidence"
     COLLISION = "collision"
     MOVED = "moved"
+    MISSING = "missing"
 
 
 @dataclass(frozen=True)

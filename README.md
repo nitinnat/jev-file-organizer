@@ -126,6 +126,7 @@ jfo                              # Preview recursive organization
 jfo candidates                   # Explain local candidates; no Jev request
 jfo apply <plan-id>              # Apply a saved, validated plan
 jfo undo                         # Undo the latest applied plan
+jfo plans                        # List saved plans for this folder
 jfo doctor                       # Check runtime, key, and folder access
 jfo init --recursive             # Add optional config templates
 jfo --no-discover                # Never propose new folders
@@ -179,9 +180,9 @@ Context and rules inherit from ancestor folders. A child folder can add more spe
 
 ## Safety and privacy
 
-JFO changes files only after an explicit apply operation. A saved plan contains source fingerprints, approved folders, destinations, confidence values, and Jev request IDs. Before moving anything, JFO verifies that every source and destination still matches the preview. Unexpected apply failures trigger rollback.
+JFO changes files only after an explicit apply operation. A saved plan contains source fingerprints, approved folders, destinations, confidence values, and Jev request IDs. Before moving anything, JFO verifies that every source and destination still matches the preview. Each move is a single atomic rename that refuses to replace an existing file, so JFO needs a filesystem that supports one (APFS, HFS+, ext4, XFS, Btrfs and most local filesystems do); elsewhere, or across filesystems, it refuses the move and rolls back rather than risk an overwrite. If apply fails or is interrupted, including by Ctrl-C, JFO moves everything back; after a crash or hard kill, the next `jfo apply` or `jfo undo` of that plan finishes the rollback first, and `jfo` refuses to create a new plan until you do. Only one JFO process at a time can change a folder's plans.
 
-Undo is refused if a moved file changed or its original path is occupied. JFO is not a backup; important data should still be backed up independently.
+Undo is refused if a moved file changed, its original path is occupied, or its original folder is gone. An interrupted undo resumes where it stopped when you run `jfo undo` again. JFO is not a backup; important data should still be backed up independently.
 
 To classify files, JFO sends Jev:
 
