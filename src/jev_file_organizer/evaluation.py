@@ -1,9 +1,11 @@
 import json
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from itertools import takewhile
 from pathlib import Path, PurePosixPath
 
-from .models import Decision, DecisionStatus
+from .models import Decision, DecisionStatus, Hop
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,7 @@ class EvaluationAnalysis:
 
 def load_manifest(path: Path, root: Path, sources: set[str]) -> dict[str, str | None]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"cannot read manifest {path}: {error}") from error
     labels = data.get("expected") if isinstance(data, dict) else None
@@ -52,6 +54,8 @@ def load_manifest(path: Path, root: Path, sources: set[str]) -> dict[str, str | 
         raise ValueError(
             f"manifest {path} needs an \"expected\" object mapping files to folders or null"
         )
+    if repeated := duplicates(PurePosixPath(source).as_posix() for source in labels):
+        raise ValueError(f"manifest labels a file more than once: {repeated}")
     expected = {
         PurePosixPath(source).as_posix(): (
             None if destination is None else PurePosixPath(destination).as_posix()
@@ -59,10 +63,10 @@ def load_manifest(path: Path, root: Path, sources: set[str]) -> dict[str, str | 
         for source, destination in labels.items()
     }
     for source, destination in expected.items():
-        if not is_contained(source) or not (root / source).is_file():
+        if not is_contained(root, source) or not (root / source).is_file():
             raise ValueError(f"manifest source is missing or unsafe: {source}")
         if destination is not None and (
-            not is_contained(destination) or not (root / destination).is_dir()
+            not is_contained(root, destination) or not (root / destination).is_dir()
         ):
             raise ValueError(f"manifest destination is missing or unsafe: {destination}")
     extra = sorted(sources - expected.keys())
@@ -77,9 +81,25 @@ def load_manifest(path: Path, root: Path, sources: set[str]) -> dict[str, str | 
     return expected
 
 
-def is_contained(relative: str) -> bool:
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    if repeated := duplicates(key for key, _ in pairs):
+        raise ValueError(f"manifest repeats keys: {repeated}")
+    return dict(pairs)
+
+
+def duplicates(keys: Iterable[str]) -> list[str]:
+    return sorted(key for key, count in Counter(keys).items() if count > 1)
+
+
+def is_contained(root: Path, relative: str) -> bool:
     path = PurePosixPath(relative)
-    return bool(path.parts) and not path.is_absolute() and ".." not in path.parts
+    prefixes = (root.joinpath(*path.parts[:depth]) for depth in range(1, len(path.parts) + 1))
+    return (
+        bool(path.parts)
+        and not path.is_absolute()
+        and ".." not in path.parts
+        and not any(prefix.is_symlink() for prefix in prefixes)
+    )
 
 
 def evaluate(
@@ -130,12 +150,11 @@ def analyze(
     target_precision: float,
 ) -> EvaluationAnalysis:
     curves = {
-        f"{threshold:.2f}": evaluate(root, decisions, expected, 0.0, threshold)
-        for threshold in thresholds
+        threshold: evaluate(root, decisions, expected, 0.0, threshold) for threshold in thresholds
     }
     eligible = [
         (threshold, metrics)
-        for threshold, metrics in ((float(key), value) for key, value in curves.items())
+        for threshold, metrics in curves.items()
         if metrics.predicted_moves and metrics.precision >= target_precision
     ]
     recommended = (
@@ -155,7 +174,7 @@ def analyze(
             root, decisions, subset, 0.0, selected_threshold
         )
     return EvaluationAnalysis(
-        thresholds=curves,
+        thresholds={repr(threshold): metrics for threshold, metrics in curves.items()},
         recommended_threshold=recommended,
         target_precision=target_precision,
         by_extension=by_extension,
@@ -172,16 +191,24 @@ def prediction(decision: Decision, root: Path, threshold: float | None) -> str |
             else None
         )
     hops = accepted_hops(decision, root, threshold)
-    return hops[-1][0] if hops else None
+    return hops[-1].folder if hops else None
 
 
-def accepted_hops(decision: Decision, root: Path, threshold: float) -> list[tuple[str, float]]:
+def accepted_hops(decision: Decision, root: Path, threshold: float) -> list[Hop]:
     hops = decision.hops or (
-        [(decision.destination.parent.relative_to(root).as_posix(), decision.confidence)]
+        [
+            Hop(
+                decision.destination.parent.relative_to(root).as_posix(),
+                decision.confidence,
+                decision.choice,
+                decision.probabilities,
+                decision.request_id,
+            )
+        ]
         if decision.destination is not None
         else []
     )
-    return list(takewhile(lambda hop: hop[1] >= threshold, hops))
+    return list(takewhile(lambda hop: hop.confidence >= threshold, hops))
 
 
 def action_counts(

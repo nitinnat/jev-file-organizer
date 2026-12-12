@@ -34,6 +34,15 @@ class ProposedFolder:
     rationale: str = ""
 
 
+@dataclass(frozen=True)
+class Hop:
+    folder: str
+    confidence: float
+    choice: str
+    probabilities: dict[str, float]
+    request_id: str | None
+
+
 @dataclass
 class Decision:
     source: Path
@@ -45,7 +54,7 @@ class Decision:
     probabilities: dict[str, float] = field(default_factory=dict)
     request_id: str | None = None
     detail: str | None = None
-    hops: list[tuple[str, float]] = field(default_factory=list)
+    hops: list[Hop] = field(default_factory=list)
 
     def to_dict(self, root: Path) -> dict[str, object]:
         data = asdict(self)

@@ -81,8 +81,8 @@ def test_analysis_calibrates_thresholds_and_confidence_bands(tmp_path: Path) -> 
         target_precision=1.0,
     )
 
-    assert analysis.thresholds["0.70"].precision == 0.5
-    assert analysis.thresholds["0.80"].precision == 1.0
+    assert analysis.thresholds["0.7"].precision == 0.5
+    assert analysis.thresholds["0.8"].precision == 1.0
     assert analysis.recommended_threshold == 0.8
     assert analysis.actions == {
         "correct_move": 1,
@@ -105,13 +105,17 @@ def test_analysis_calibrates_thresholds_and_confidence_bands(tmp_path: Path) -> 
 
 
 
-@pytest.mark.parametrize("destination", ["", "./", "/tmp", "../outside", "invoice.txt"])
+@pytest.mark.parametrize(
+    "destination",
+    ["", "./", "/tmp", "../outside", "invoice.txt", "Link", "Link/Nested"],
+)
 def test_manifest_rejects_destinations_outside_root_folders(
     tmp_path: Path, destination: str
 ) -> None:
     root = tmp_path / "sample"
     root.mkdir()
-    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "Nested").mkdir(parents=True)
+    (root / "Link").symlink_to(tmp_path / "outside")
     (root / "invoice.txt").write_text("invoice", encoding="utf-8")
     manifest = tmp_path / "manifest.json"
     manifest.write_text(
@@ -120,3 +124,37 @@ def test_manifest_rejects_destinations_outside_root_folders(
 
     with pytest.raises(ValueError, match="destination is missing or unsafe"):
         load_manifest(manifest, root, {"invoice.txt"})
+
+
+def test_manifest_rejects_sources_behind_symlinks(tmp_path: Path) -> None:
+    root = tmp_path / "sample"
+    root.mkdir()
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "invoice.txt").write_text("invoice", encoding="utf-8")
+    (root / "Link").symlink_to(tmp_path / "outside")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"expected": {"Link/invoice.txt": None}}), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="source is missing or unsafe"):
+        load_manifest(manifest, root, {"Link/invoice.txt"})
+
+
+def test_analysis_keeps_close_thresholds_distinct(tmp_path: Path) -> None:
+    reports = tmp_path / "Reports"
+    reports.mkdir()
+    source = tmp_path / "strong.csv"
+    decisions = [
+        Decision(source, reports / source.name, "folder_0", 0.93, DecisionStatus.MOVE, "text")
+    ]
+
+    analysis = analyze(
+        tmp_path,
+        decisions,
+        {"strong.csv": "Reports"},
+        (0.801, 0.804),
+        selected_threshold=0.801,
+        target_precision=1.0,
+    )
+
+    assert set(analysis.thresholds) == {"0.801", "0.804"}
+    assert analysis.recommended_threshold == 0.801

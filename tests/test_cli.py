@@ -3,6 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import click
 import pytest
 from typer.main import get_command
 from typer.testing import CliRunner
@@ -105,6 +106,7 @@ class FinanceTaxesClassifier:
 
     def __init__(self) -> None:
         self.confidences = {"Finance": 0.95, "Taxes": 0.75}
+        self.seen: list[str] = []
 
     def classify(
         self,
@@ -116,6 +118,7 @@ class FinanceTaxesClassifier:
     ) -> list[Decision]:
         option = destinations[0]
         confidence = self.confidences[option.path.name]
+        self.seen.extend(item.path.name for item in evidence)
         return [
             Decision(
                 item.path,
@@ -124,6 +127,8 @@ class FinanceTaxesClassifier:
                 confidence,
                 DecisionStatus.MOVE if confidence >= threshold else DecisionStatus.LOW_CONFIDENCE,
                 item.extraction,
+                probabilities={option.path.name: confidence},
+                request_id=f"req-{option.path.name}",
             )
             for item in evidence
         ]
@@ -158,6 +163,14 @@ def labeled_folder(
         ("{not json", "cannot read manifest"),
         ('{"labels": {}}', "needs an \"expected\" object"),
         ('{"expected": {}}', "unlabeled=['invoice.txt']"),
+        (
+            '{"expected": {"invoice.txt": null, "invoice.txt": null}}',
+            "manifest repeats keys: ['invoice.txt']",
+        ),
+        (
+            '{"expected": {"invoice.txt": null, "./invoice.txt": null}}',
+            "manifest labels a file more than once: ['invoice.txt']",
+        ),
     ],
 )
 def test_evaluate_rejects_bad_manifest_before_classifying(
@@ -170,7 +183,7 @@ def test_evaluate_rejects_bad_manifest_before_classifying(
     result = runner.invoke(app, ["evaluate", str(root), "--manifest", str(manifest)])
 
     assert result.exit_code == 2
-    assert message in " ".join(result.output.replace("│", "").split())
+    assert message in " ".join(click.unstyle(result.output).replace("│", "").split())
     assert created == []
 
 
@@ -198,8 +211,8 @@ def test_evaluate_scores_partial_routes_and_records_run(labeled_folder) -> None:
 
     assert cold.exit_code == warm.exit_code == 0
     curve = payload["analysis"]["thresholds"]
-    assert (curve["0.70"]["predicted_moves"], curve["0.70"]["correct_moves"]) == (1, 0)
-    assert (curve["0.80"]["predicted_moves"], curve["0.80"]["correct_moves"]) == (1, 1)
+    assert (curve["0.7"]["predicted_moves"], curve["0.7"]["correct_moves"]) == (1, 0)
+    assert (curve["0.8"]["predicted_moves"], curve["0.8"]["correct_moves"]) == (1, 1)
     assert payload["metrics"]["correct"] == 1
     assert payload["decisions"][0]["destination"] == "Finance/invoice.txt"
     assert payload["decisions"][0]["status"] == "move"
@@ -236,6 +249,10 @@ def test_evaluate_report_decision_matches_a_real_run_at_threshold(
     )
     reported = json.loads(report.read_text(encoding="utf-8"))["decisions"][0]
     real = create_plan(root, classifier, TextExtractor(cache_enabled=False), 0.8)[0][0]
+    assert (reported["request_id"], reported["probabilities"]) == (
+        real.request_id,
+        real.probabilities,
+    )
 
     assert result.exit_code == 0
     assert (reported["status"], reported["destination"], reported["confidence"]) == (
@@ -249,3 +266,19 @@ def test_evaluate_report_decision_matches_a_real_run_at_threshold(
         confidence,
     )
     assert reported["detail"] == f"Finance ({confidence:.2f})"
+
+
+def test_evaluate_classifies_only_the_validated_files(labeled_folder, monkeypatch) -> None:
+    root, manifest, _, classifier = labeled_folder
+    manifest.write_text(json.dumps({"expected": {"invoice.txt": "Finance"}}), encoding="utf-8")
+
+    def build_after_new_file(*args) -> FinanceTaxesClassifier:
+        (root / "unlabeled.txt").write_text("arrived late", encoding="utf-8")
+        return classifier
+
+    monkeypatch.setattr(classifier_module, "JevClassifier", build_after_new_file)
+
+    result = runner.invoke(app, ["evaluate", str(root), "-m", str(manifest)])
+
+    assert result.exit_code == 0
+    assert set(classifier.seen) == {"invoice.txt"}

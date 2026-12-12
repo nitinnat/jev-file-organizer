@@ -15,6 +15,7 @@ from .models import (
     FileEvidence,
     FolderBatch,
     FolderOption,
+    Hop,
     ProposedFolder,
 )
 from .privacy import PrivacyPolicy
@@ -59,6 +60,7 @@ def create_plan(
     threshold: float,
     include_hidden: bool = False,
     privacy: PrivacyPolicy | None = None,
+    selection: tuple[list[FolderBatch], list[Path]] | None = None,
 ) -> tuple[list[Decision], float]:
     result = create_intelligent_plan(
         root,
@@ -67,6 +69,7 @@ def create_plan(
         threshold,
         include_hidden=include_hidden,
         privacy=privacy,
+        selection=selection,
     )
     return result.decisions, result.latency_seconds
 
@@ -82,15 +85,16 @@ def create_intelligent_plan(
     min_folder_files: int = 2,
     requested_folders: tuple[str, ...] = (),
     privacy: PrivacyPolicy | None = None,
+    selection: tuple[list[FolderBatch], list[Path]] | None = None,
 ) -> PlanningResult:
     started = time.perf_counter()
     all_proposed: list[ProposedFolder] = []
     outcomes: dict[Path, Decision] = {}
     source_order: list[Path] = []
-    routes: dict[Path, list[tuple[str, float]]] = {}
+    routes: dict[Path, list[Hop]] = {}
     privacy = privacy or PrivacyPolicy()
     try:
-        batches, excluded_files = select_batches(
+        batches, excluded_files = selection or select_batches(
             root,
             privacy,
             include_hidden=include_hidden,
@@ -214,7 +218,13 @@ def create_intelligent_plan(
                     decision.confidence = min(previous.confidence, decision.confidence)
                 outcomes[decision.source] = decision
                 routes.setdefault(decision.source, []).append(
-                    (decision.destination.parent.relative_to(root).as_posix(), hop_confidence)
+                    Hop(
+                        decision.destination.parent.relative_to(root).as_posix(),
+                        hop_confidence,
+                        decision.choice,
+                        decision.probabilities,
+                        decision.request_id,
+                    )
                 )
 
                 next_parent = decision.destination.parent
@@ -259,8 +269,8 @@ def select_batches(
     return batches, excluded
 
 
-def format_route(hops: list[tuple[str, float]]) -> str:
-    return " → ".join(f"{folder} ({confidence:.2f})" for folder, confidence in hops)
+def format_route(hops: list[Hop]) -> str:
+    return " → ".join(f"{hop.folder} ({hop.confidence:.2f})" for hop in hops)
 
 
 # claim: 2026-10-03-stable-classification-cache

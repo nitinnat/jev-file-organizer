@@ -393,15 +393,12 @@ def evaluate_command(
         raise typer.BadParameter("target precision must be above 0 and at most 1")
     calibration_thresholds = parse_thresholds(thresholds, threshold)
     privacy = privacy_policy(root)
+    selection = select_batches(root, privacy)
     try:
         expected = load_manifest(
             manifest,
             root,
-            {
-                str(source.relative_to(root))
-                for batch in select_batches(root, privacy)[0]
-                for source in batch.files
-            },
+            {str(source.relative_to(root)) for batch in selection[0] for source in batch.files},
         )
     except ValueError as error:
         raise typer.BadParameter(str(error)) from error
@@ -410,7 +407,7 @@ def evaluate_command(
     try:
         extractor = TextExtractor(max_chars, max_pages, privacy=privacy)
         decisions, latency = create_plan(
-            root, classifier, extractor, MIN_THRESHOLD, privacy=privacy
+            root, classifier, extractor, MIN_THRESHOLD, privacy=privacy, selection=selection
         )
     except TypeSafeAPIError as error:
         api_error(error)
@@ -429,9 +426,13 @@ def evaluate_command(
     for decision in decisions:
         accepted = accepted_hops(decision, root, threshold)
         if route := accepted or decision.hops[:1]:
+            shown = route[-1]
             decision.hops = route
-            decision.destination = root / route[-1][0] / decision.source.name
-            decision.confidence = min(confidence for _, confidence in route)
+            decision.destination = root / shown.folder / decision.source.name
+            decision.choice = shown.choice
+            decision.probabilities = shown.probabilities
+            decision.request_id = shown.request_id
+            decision.confidence = min(hop.confidence for hop in route)
             decision.status = DecisionStatus.MOVE if accepted else DecisionStatus.LOW_CONFIDENCE
             decision.detail = format_route(route)
     cache = extractor.cache
@@ -732,7 +733,7 @@ def render_analysis(analysis: "EvaluationAnalysis") -> None:
     else:
         console.print(
             f"[green]Recommended threshold on this corpus: "
-            f"{analysis.recommended_threshold:.2f}[/green] "
+            f"{analysis.recommended_threshold}[/green] "
             f"(target precision {analysis.target_precision:.0%})."
         )
 
