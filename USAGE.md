@@ -90,9 +90,9 @@ Apply exactly the plan you reviewed:
 jfo apply <plan-id>
 ```
 
-Before moving anything, JFO validates the source fingerprints, destinations, and approved folder set saved in the plan. If the tree changed after preview, it refuses unsafe work. It also refuses plans with two moves to the same destination or with paths inside `.git`, `.jfo`, `.venv`, or `__pycache__`. Moves never replace an existing file; on a case-insensitive volume, two destinations that differ only in letter case make apply fail safely and roll back.
+Before moving anything, JFO validates the source fingerprints, destinations, and approved folder set saved in the plan. If the tree changed after preview, it refuses unsafe work. It also refuses plans with two moves to the same destination or with paths inside `.git`, `.jfo`, `.venv`, or `__pycache__`. Each move is a single rename that refuses to replace an existing file. Where the filesystem lacks that rename, JFO links the file to its new name and then removes the old one; where it lacks hard links too, or the destination is on another filesystem, JFO refuses the move and rolls back. On a case-insensitive volume, two destinations that differ only in letter case make apply fail safely and roll back.
 
-If apply fails or is interrupted, including by Ctrl-C, JFO moves every file back and returns the plan to `preview`. JFO records each completed step in a journal next to the plan, so a crash or hard kill can be recovered: the next `jfo apply <plan-id>` rolls the plan back and then applies it, and `jfo undo` rolls it back and reports that the plan is a preview again. Until then, `jfo` refuses to create a new plan for that folder.
+If apply fails or is interrupted, including by Ctrl-C, JFO moves every file back and returns the plan to `preview`. JFO records each completed step in a journal next to the plan, so a crash or hard kill can be recovered: the next `jfo apply <plan-id>` rolls the plan back and then applies it, and `jfo undo` rolls it back and reports that the plan is a preview again. Until then, `jfo` refuses to create a new plan for that folder. Recovery never deletes a file it cannot prove is its own: if another program changed a path while JFO was interrupted, the command stops, names the paths, and leaves the plan as it is until you resolve them and run `jfo undo <plan-id>` again.
 
 Undo the latest applied plan:
 
@@ -100,7 +100,7 @@ Undo the latest applied plan:
 jfo undo
 ```
 
-Undo restores the moved files and removes folders that JFO created if they are empty. It refuses to overwrite an occupied original path or restore a file that changed after it was moved. It also refuses to recreate a missing original folder. If undo is interrupted, run `jfo undo <plan-id>` again; it skips files already restored and finishes the rest. Plans are keyed by the organized folder's absolute path, so run `jfo undo` from the folder's original location; after moving or renaming the folder, JFO reports no applied plans.
+Undo restores the moved files and removes folders that JFO created if they are empty. It refuses to overwrite an occupied original path or restore a file that changed after it was moved. It also refuses to recreate a missing original folder. If undo is interrupted, run `jfo undo <plan-id>` again; it skips files it already restored and finishes the rest. Plans are keyed by the organized folder's absolute path, so run `jfo undo` from the folder's original location; after moving or renaming the folder, JFO reports no applied plans.
 
 List the saved plans for a folder, newest first, with their status and move count:
 
