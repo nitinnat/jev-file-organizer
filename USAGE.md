@@ -23,7 +23,7 @@ jfo configure
 jfo doctor
 ```
 
-You can provide `TYPESAFE_API_KEY` through the environment instead. JFO never loads `.env` files, including any in the folder it organizes or its parents. Docker Compose separately loads the repository checkout's own `.env` (see `compose.yaml`). Do not commit API keys or `.env` files.
+`jfo doctor` reports a saved or exported key as "configured (not validated)": it makes no network request, so a wrong key first shows up as a `401` when you preview. You can provide `TYPESAFE_API_KEY` through the environment instead. JFO never loads `.env` files, including any in the folder it organizes or its parents. Docker Compose separately loads the repository checkout's own `.env` (see `compose.yaml`). Do not commit API keys or `.env` files.
 
 ## Choose how folders are selected
 
@@ -57,7 +57,7 @@ These names become the root-level destination allowlist for the plan. Existing m
 ### Use only folders that already exist
 
 ```bash
-jfo --existing-folders-only
+jfo --no-discover
 ```
 
 This disables new-folder proposals. At every level, files are evaluated against the immediate child folders already present under their parent. JFO continues through approved children until it reaches the deepest qualifying destination.
@@ -105,7 +105,7 @@ For a one-command preview and apply:
 jfo --apply
 ```
 
-Preview and explicit apply are recommended until you are comfortable with the results.
+When the plan has moves and both standard input and standard output are terminals, JFO shows the preview and asks `Apply N moves and create M folders? [y/N]`. Answering no keeps the saved plan and prints the `jfo apply <plan-id>` command for it. Redirecting either stream, as scripts and pipes do, skips the prompt; add `--yes` or `-y` to skip it explicitly. Preview and explicit apply are recommended until you are comfortable with the results.
 
 ## Organize another path
 
@@ -114,7 +114,11 @@ JFO uses the current directory by default. Use `--path` when you do not want to 
 ```bash
 jfo --path ~/Documents/Inbox
 jfo -f "Work, Personal, Archive" --path ~/Documents/Inbox
+jfo apply <plan-id> --path ~/Documents/Inbox
+jfo undo --path ~/Documents/Inbox
 ```
+
+Preview options such as `--path` and `--apply` go before any subcommand; a subcommand's own options go after its name. JFO rejects `jfo --path ~/Documents/Inbox undo` instead of silently undoing the current directory's plan. When you preview another path, the printed `jfo apply` command includes `--path`.
 
 Organization is recursive. JFO evaluates one parent-to-child hop at a time, but previews the deepest approved path and applies it as one move. For example, a root file can be planned directly into `Finance/Taxes/2026` when each existing folder in that path clears the threshold. Newly proposed folders are leaves for the current plan; run JFO again after applying if you want it to discover children inside them.
 
@@ -165,7 +169,7 @@ This is a read-only audit and does not call Jev. It shows the evidence that prod
 | `-f, --folders TEXT` | Supply root destinations as a comma-separated list or repeated option. |
 | `-p, --path PATH` | Organize a folder other than the current directory. |
 | `-t, --threshold FLOAT` | Raise the placement threshold above the `0.70` minimum. |
-| `--existing-folders-only` | Disable new-folder proposals. |
+| `--discover / --no-discover` | Propose new folders, or disable new-folder proposals. |
 | `--max-new-folders N` | Limit proposed folders per parent. |
 | `--min-folder-files N` | Require at least N qualifying files before creating a folder. |
 | `--max-pages N` | Retain at most N detected page or slide sections per file. |
@@ -175,7 +179,8 @@ This is a read-only audit and does not call Jev. It shows the evidence that prod
 | `--collision skip\|rename` | Skip occupied destinations or choose a safe alternate name. |
 | `--include-hidden` | Include hidden files and folders. |
 | `--concurrency N` | Send up to N Jev requests in parallel, from 1 to 16 (default 4). Lower it if Jev rate-limits you. |
-| `-v, --verbose` | Show extraction and Jev request diagnostics. |
+| `--apply`, `-y, --yes` | Move files after the preview; `--yes` skips the terminal prompt. |
+| `-v, --verbose` | Show extraction and Jev request diagnostics and full tracebacks. |
 | `--model TEXT` | Select a Jev model alias or pinned version. |
 
 Run `jfo --help` for the installed version's complete option list.
@@ -198,7 +203,7 @@ redact = ["(?i)account-[0-9]+"]
 
 `redact` values are regular expressions replaced with `[REDACTED]` before evidence enters the cache and again before a Jev request. Patterns from every `.jfo.toml` outside excluded folders apply everywhere. Invalid regular expressions, or a pattern that takes longer than one second on a single value, stop the run with an error before anything unredacted is sent or cached. Folders finished before such an error may already have sent their redacted requests to Jev and saved their cache entries; the folder that fails is not saved to the cache, and the run does not prune stale entries. Each `.jfo.toml` key must have the documented type: `description` and `context` are strings, `[discovery]` and `[privacy]` are tables, and `rules`, `candidate_names`, `exclude`, and `redact` are lists of strings.
 
-Use `jfo payloads .` to inspect the redacted payload evidence without contacting Jev. Add `--include-hidden` to audit hidden inputs too. Use `jfo cache inspect .` for cache counts and size, or `jfo cache clear .` to remove that folder's regenerable extraction and classification caches. Plans, stored in your user state directory (`~/.local/state/jfo/plans` on Linux, `~/Library/Application Support/jfo/plans` on macOS), are left untouched. Earlier versions kept `.jfo-cache.json` files and `.jfo/plans/` inside the organized folder. JFO no longer reads or deletes them: review and reverse those moves manually or restore from a trusted backup, then delete `.jfo/` and any `.jfo-cache.json` files yourself.
+Use `jfo payloads .` to inspect the redacted payload evidence without contacting Jev. Its standard output is plain JSON, so `jfo payloads . | python -m json.tool` works; notes go to standard error. Add `--include-hidden` to audit hidden inputs too. Use `jfo cache inspect .` for cache counts and size, or `jfo cache clear .` to remove that folder's regenerable extraction and classification caches. Plans, stored in your user state directory (`~/.local/state/jfo/plans` on Linux, `~/Library/Application Support/jfo/plans` on macOS), are left untouched. Earlier versions kept `.jfo-cache.json` files and `.jfo/plans/` inside the organized folder. JFO no longer reads or deletes them: review and reverse those moves manually or restore from a trusted backup, then delete `.jfo/` and any `.jfo-cache.json` files yourself.
 
 Caches hold redacted extracted text and outlive the folders they describe. Each successful scan drops cache entries for files it no longer reads, such as newly excluded ones. `jfo cache clear PATH` needs the folder to still exist; to remove every cache, including those of deleted or moved folders, run `jfo cache clear --all` or delete the cache directory (`~/.cache/jfo/cache` on Linux, `~/Library/Caches/jfo/cache` on macOS).
 
@@ -226,6 +231,7 @@ jfo doctor
 ```
 
 - **Missing API key:** run `jfo configure` or export `TYPESAFE_API_KEY`.
+- **Jev request failed:** JFO prints the server's status and reason on standard error. A `401` means the key is wrong; run `jfo configure` or check `TYPESAFE_API_KEY`. When the server reports an unknown model or model not found, JFO also asks you to check `--model`; other `400` errors, such as a context limit, are about the request itself. Add `-v` for the full traceback.
 - **A file stays in place:** check its preview status. `low_confidence` and `no_match` are intentional abstentions.
 - **A folder is not proposed:** lower neither the hard safety floor nor support requirements casually; first inspect `jfo candidates`, add a clear `.jfo.toml` candidate or rule, or supply the folder with `-f`.
 - **Stale extracted evidence:** run with `--refresh-cache`.

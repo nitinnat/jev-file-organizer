@@ -1,14 +1,20 @@
+import json
 import logging
 import os
+import re
+import shlex
 import sys
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
+import click
 import typer
+from click.core import ParameterSource
 from rich.console import Console
 from rich.logging import RichHandler
+from rich.markup import escape
 from rich.table import Table
 
 from .config import resolve_api_key, save_api_key
@@ -19,22 +25,52 @@ from .privacy import PrivacyError
 from .scanner import scan
 
 if TYPE_CHECKING:
-    from typesafe_sdk import TypeSafeAPIError
+    from typesafe_sdk import TypeSafeError
 
     from .evaluation import EvaluationAnalysis, Metrics
 
 MIN_THRESHOLD = 0.70
 PACKAGE_NAME = "jev-file-organizer"
-console = Console()
+console = Console(emoji=False)
+err_console = Console(stderr=True, emoji=False)
 app = typer.Typer(
     name="jfo",
     help="Plan, apply, and undo recursive file organization with Jev.",
+    epilog="Typical flow: jfo → jfo apply <plan-id> → jfo undo",
     invoke_without_command=True,
     no_args_is_help=False,
     pretty_exceptions_show_locals=False,
 )
 cache_app = typer.Typer(help="Inspect or clear JFO's local extraction caches.")
 app.add_typer(cache_app, name="cache")
+
+Threshold = Annotated[
+    float,
+    typer.Option("--threshold", "-t", help="Minimum Jev confidence (cannot be below 0.70)."),
+]
+Model = Annotated[str, typer.Option("--model", help="Jev model alias or pinned version.")]
+MaxChars = Annotated[
+    int,
+    typer.Option(
+        "--max-chars", min=100, metavar="N", help="Maximum extracted characters per file."
+    ),
+]
+MaxPages = Annotated[
+    int,
+    typer.Option(
+        "--max-pages", min=1, metavar="N", help="Maximum page-marked sections retained per file."
+    ),
+]
+RefreshCache = Annotated[
+    bool, typer.Option("--refresh-cache", help="Re-extract files and replace cache entries.")
+]
+IncludeHidden = Annotated[
+    bool, typer.Option("--include-hidden", help="Include hidden files and folders.")
+]
+PlanPath = Annotated[Path, typer.Option("--path", "-p", help="Folder the plan was created for.")]
+Verbose = Annotated[
+    bool, typer.Option("--verbose", "-v", help="Show diagnostic logs and tracebacks.")
+]
 
 
 @app.callback()
@@ -52,40 +88,57 @@ def main(
     apply: Annotated[
         bool, typer.Option("--apply", help="Move approved files after showing the plan.")
     ] = False,
-    threshold: Annotated[
-        float,
-        typer.Option("--threshold", "-t", help="Minimum Jev confidence (cannot be below 0.70)."),
-    ] = MIN_THRESHOLD,
-    model: Annotated[
-        str, typer.Option("--model", help="Jev model alias or pinned version.")
-    ] = "jev-latest",
-    max_chars: Annotated[
-        int, typer.Option("--max-chars", min=100, help="Maximum extracted characters per file.")
-    ] = 12_000,
-    max_pages: Annotated[
-        int,
-        typer.Option("--max-pages", min=1, help="Maximum page-marked sections retained per file."),
-    ] = 5,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Skip the --apply confirmation prompt.")
+    ] = False,
+    threshold: Threshold = MIN_THRESHOLD,
+    model: Model = "jev-latest",
+    max_chars: MaxChars = 12_000,
+    max_pages: MaxPages = 5,
     discover_folders: Annotated[
         bool,
         typer.Option(
-            "--discover-folders/--existing-folders-only",
+            "--discover/--no-discover",
             help="Propose missing child folders or use only folders already present.",
+            rich_help_panel="Folder discovery",
         ),
     ] = True,
-    max_new_folders: Annotated[int, typer.Option("--max-new-folders", min=1, max=20)] = 5,
-    min_folder_files: Annotated[int, typer.Option("--min-folder-files", min=2)] = 2,
+    legacy_discover: Annotated[
+        bool | None,
+        typer.Option("--discover-folders/--existing-folders-only", hidden=True),
+    ] = None,
+    max_new_folders: Annotated[
+        int,
+        typer.Option(
+            "--max-new-folders",
+            min=1,
+            max=20,
+            metavar="N",
+            help="Limit proposed folders per parent.",
+            rich_help_panel="Folder discovery",
+        ),
+    ] = 5,
+    min_folder_files: Annotated[
+        int,
+        typer.Option(
+            "--min-folder-files",
+            min=2,
+            metavar="N",
+            help="Require N qualifying files before creating a folder.",
+            rich_help_panel="Folder discovery",
+        ),
+    ] = 2,
     cache: Annotated[
         bool, typer.Option("--cache/--no-cache", help="Use the per-folder extraction cache.")
     ] = True,
-    refresh_cache: Annotated[
-        bool, typer.Option("--refresh-cache", help="Re-extract files and replace cache entries.")
-    ] = False,
-    include_hidden: Annotated[
-        bool, typer.Option("--include-hidden", help="Include hidden files and folders.")
-    ] = False,
+    refresh_cache: RefreshCache = False,
+    include_hidden: IncludeHidden = False,
     collision: Annotated[
-        str, typer.Option(help="Existing destination policy: skip or rename.")
+        str,
+        typer.Option(
+            click_type=click.Choice(["skip", "rename"]),
+            help="Existing destination policy.",
+        ),
     ] = "skip",
     # claim: 2026-09-23-explicit-folder-option
     folders: Annotated[
@@ -98,24 +151,45 @@ def main(
     ] = None,
     concurrency: Annotated[
         int,
-        typer.Option("--concurrency", min=1, max=16, help="Parallel Jev requests per folder."),
+        typer.Option(
+            "--concurrency", min=1, max=16, metavar="N", help="Parallel Jev requests per folder."
+        ),
     ] = 4,
-    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Show diagnostic logs.")] = False,
+    verbose: Verbose = False,
 ) -> None:
     if show_version:
         console.print(version(PACKAGE_NAME))
         raise typer.Exit()
     if ctx.invoked_subcommand is not None:
+        if early := [
+            "/".join(param.opts + param.secondary_opts)
+            for param in ctx.command.params
+            if ctx.get_parameter_source(param.name) == ParameterSource.COMMANDLINE
+        ]:
+            raise click.UsageError(
+                f"{', '.join(early)} cannot come before '{ctx.invoked_subcommand}'; put options "
+                f"after the subcommand (see jfo {ctx.invoked_subcommand} --help).",
+                ctx,
+            )
         return
+    if legacy_discover is not None and (
+        ctx.get_parameter_source("discover_folders") == ParameterSource.COMMANDLINE
+    ):
+        raise click.UsageError(
+            "use either --discover/--no-discover or the legacy "
+            "--discover-folders/--existing-folders-only, not both",
+            ctx,
+        )
     configure_logging(verbose)
     run(
         path,
         apply,
+        yes,
         threshold,
         model,
         max_chars,
         max_pages,
-        discover_folders,
+        discover_folders if legacy_discover is None else legacy_discover,
         max_new_folders,
         min_folder_files,
         cache,
@@ -159,7 +233,7 @@ def doctor(
         ("Python", sys.version.split()[0], (3, 12) <= sys.version_info[:2] < (3, 14)),
         (
             "TypeSafe API key",
-            "configured" if api_configured else "missing; run jfo configure",
+            "configured (not validated)" if api_configured else "missing; run jfo configure",
             api_configured,
         ),
         ("Folder", str(root), os.access(root, os.R_OK | os.W_OK)),
@@ -196,10 +270,10 @@ def initialize(
 @app.command()
 def candidates(
     path: Annotated[Path, typer.Argument(help="Folder to inspect.")] = Path("."),
-    max_chars: Annotated[int, typer.Option("--max-chars", min=100)] = 12_000,
-    max_pages: Annotated[int, typer.Option("--max-pages", min=1)] = 5,
-    refresh_cache: Annotated[bool, typer.Option("--refresh-cache")] = False,
-    include_hidden: Annotated[bool, typer.Option("--include-hidden")] = False,
+    max_chars: MaxChars = 12_000,
+    max_pages: MaxPages = 5,
+    refresh_cache: RefreshCache = False,
+    include_hidden: IncludeHidden = False,
 ) -> None:
     """Show every locally generated folder candidate before Jev filtering."""
     from .discovery import MAX_CANDIDATES, FolderIndex, build_corpus
@@ -256,7 +330,7 @@ def candidates(
     console.print(table)
     console.print(f"[dim]{len(rows)} candidates; no Jev request was made.[/dim]")
     if omitted:
-        console.print(
+        err_console.print(
             f"[yellow]{omitted} more candidates omitted "
             f"(limit {MAX_CANDIDATES} per folder).[/yellow]"
         )
@@ -265,9 +339,9 @@ def candidates(
 @app.command()
 def payloads(
     path: Annotated[Path, typer.Argument(help="Folder to inspect.")] = Path("."),
-    max_chars: Annotated[int, typer.Option("--max-chars", min=100)] = 12_000,
-    max_pages: Annotated[int, typer.Option("--max-pages", min=1)] = 5,
-    include_hidden: Annotated[bool, typer.Option("--include-hidden")] = False,
+    max_chars: MaxChars = 12_000,
+    max_pages: MaxPages = 5,
+    include_hidden: IncludeHidden = False,
 ) -> None:
     """Preview redacted file evidence and context without contacting Jev."""
     from .extraction import TextExtractor
@@ -318,8 +392,10 @@ def payloads(
         extractor.flush()
         raise
     extractor.flush()
-    console.print_json(data={"excluded": excluded, "payloads": outbound})
-    console.print("[dim]No Jev request was made.[/dim]")
+    typer.echo(
+        json.dumps({"excluded": excluded, "payloads": outbound}, indent=2, ensure_ascii=False)
+    )
+    err_console.print("[dim]No Jev request was made.[/dim]")
 
 
 @cache_app.command("inspect")
@@ -360,8 +436,8 @@ def clear_cache(
 @app.command("apply")
 def apply_saved(
     plan_id: Annotated[str, typer.Argument(help="Plan identifier from a preview.")],
-    path: Annotated[Path, typer.Option("--path", "-p")] = Path("."),
-    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+    path: PlanPath = Path("."),
+    verbose: Verbose = False,
 ) -> None:
     """Apply a previously previewed plan after validating every source."""
     configure_logging(verbose)
@@ -380,8 +456,8 @@ def undo_saved(
     plan_id: Annotated[
         str | None, typer.Argument(help="Applied plan ID; defaults to the latest applied plan.")
     ] = None,
-    path: Annotated[Path, typer.Option("--path", "-p")] = Path("."),
-    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+    path: PlanPath = Path("."),
+    verbose: Verbose = False,
 ) -> None:
     """Reverse an applied plan if none of its moved files changed."""
     configure_logging(verbose)
@@ -404,7 +480,7 @@ def evaluate_command(
     report: Annotated[
         Path | None, typer.Option("--report", help="Write detailed JSON results here.")
     ] = None,
-    threshold: Annotated[float, typer.Option("--threshold", "-t")] = MIN_THRESHOLD,
+    threshold: Threshold = MIN_THRESHOLD,
     thresholds: Annotated[
         str,
         typer.Option(help="Comma-separated confidence thresholds for calibration."),
@@ -413,13 +489,13 @@ def evaluate_command(
         float,
         typer.Option(help="Minimum move precision for a recommended threshold."),
     ] = 0.95,
-    model: Annotated[str, typer.Option("--model")] = "jev-latest",
-    max_chars: Annotated[int, typer.Option("--max-chars", min=100)] = 12_000,
-    max_pages: Annotated[int, typer.Option("--max-pages", min=1)] = 5,
-    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+    model: Model = "jev-latest",
+    max_chars: MaxChars = 12_000,
+    max_pages: MaxPages = 5,
+    verbose: Verbose = False,
 ) -> None:
     """Measure Jev decisions against a labeled manifest without moving files."""
-    from typesafe_sdk import TypeSafeAPIError
+    from typesafe_sdk import TypeSafeError
 
     from .classifier import JevClassifier
     from .evaluation import accepted_hops, analyze, evaluate, load_manifest, write_report
@@ -449,8 +525,8 @@ def evaluate_command(
         decisions, latency = create_plan(
             root, classifier, extractor, MIN_THRESHOLD, privacy=privacy, selection=selection
         )
-    except TypeSafeAPIError as error:
-        api_error(error)
+    except TypeSafeError as error:
+        api_error(error, model)
     except PrivacyError as error:
         privacy_error(error)
     finally:
@@ -481,7 +557,7 @@ def evaluate_command(
     render_plan(root, decisions, apply=False)
     render_metrics(metrics)
     if cache.classification_hits:
-        console.print(
+        err_console.print(
             f"[yellow]Latency includes {cache.classification_hits} cached "
             "classifications; it is not model latency.[/yellow]"
         )
@@ -511,6 +587,7 @@ def evaluate_command(
 def run(
     path: Path,
     should_apply: bool,
+    yes: bool,
     threshold: float,
     model: str,
     max_chars: int,
@@ -525,7 +602,7 @@ def run(
     concurrency: int,
     requested_folders: tuple[str, ...] = (),
 ) -> None:
-    from typesafe_sdk import TypeSafeAPIError
+    from typesafe_sdk import TypeSafeError
 
     from .classifier import JevClassifier
     from .extraction import TextExtractor
@@ -533,8 +610,6 @@ def run(
 
     root = validated_root(path)
     validate_threshold(threshold)
-    if collision not in {"skip", "rename"}:
-        raise typer.BadParameter("collision must be 'skip' or 'rename'")
     api_key = require_api_key()
     privacy = privacy_policy(root)
     classifier = JevClassifier(api_key, model, privacy, concurrency)
@@ -559,8 +634,8 @@ def run(
             requested_folders=requested_folders,
             privacy=privacy,
         )
-    except TypeSafeAPIError as error:
-        api_error(error)
+    except TypeSafeError as error:
+        api_error(error, model)
     except PrivacyError as error:
         privacy_error(error)
     finally:
@@ -568,12 +643,12 @@ def run(
 
     render_proposed_folders(root, result.proposed_folders)
     if result.omitted_candidates:
-        console.print(
+        err_console.print(
             f"[yellow]{result.omitted_candidates} more folder candidates not sent to Jev "
             "(limit reached).[/yellow]"
         )
     if result.excluded_files:
-        console.print(
+        err_console.print(
             f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"
         )
     store = plan_store(root)
@@ -586,6 +661,18 @@ def run(
     )
     render_plan(root, result.decisions, apply=False)
     console.print(f"[cyan]Plan ID:[/cyan] {plan_id}")
+    moved = sum(decision.status == DecisionStatus.MOVE for decision in result.decisions)
+    if (
+        should_apply
+        and moved
+        and not yes
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and not typer.confirm(
+            f"Apply {moved} moves and create {len(result.proposed_folders)} folders?"
+        )
+    ):
+        should_apply = False
     if should_apply:
         try:
             applied = store.apply(plan_id)
@@ -599,10 +686,6 @@ def run(
             f"[green]Applied {applied['moves']} moves and created "
             f"{applied['folders']} folders.[/green]"
         )
-    moved = sum(
-        decision.status in {DecisionStatus.MOVE, DecisionStatus.MOVED}
-        for decision in result.decisions
-    )
     mode = "applied" if should_apply else "previewed"
     console.print(
         f"\n[bold]{mode.capitalize()} {len(result.decisions)} files in "
@@ -619,7 +702,8 @@ def run(
             f"{extractor.cache.classification_misses} misses.[/dim]"
         )
     if not should_apply and moved:
-        console.print(f"Run [cyan]jfo apply {plan_id}[/cyan] to perform this exact plan.")
+        target = "" if root == Path.cwd() else f" --path {shlex.quote(str(root))}"
+        typer.echo(f"Run jfo apply {plan_id}{target} to perform this exact plan.")
 
 
 def validated_root(path: Path) -> Path:
@@ -637,7 +721,7 @@ def validated_root(path: Path) -> Path:
 
 def plan_store(root: Path) -> PlanStore:
     if (root / ".jfo").exists():
-        console.print(
+        err_console.print(
             "[yellow]Legacy in-tree plans in .jfo/ are not read; review and reverse those "
             "moves manually or restore from a trusted backup, then delete .jfo/ and any "
             ".jfo-cache.json files.[/yellow]"
@@ -698,30 +782,42 @@ def configured_api_key() -> str | None:
 def require_api_key() -> str:
     if api_key := configured_api_key():
         return api_key
-    console.print(
+    err_console.print(
         "[red]No TypeSafe API key found.[/red] Run [cyan]jfo configure[/cyan] or set "
         "[cyan]TYPESAFE_API_KEY[/cyan]."
     )
     raise typer.Exit(2)
 
 
-def api_error(error: "TypeSafeAPIError") -> None:
-    logging.getLogger(__name__).exception(
-        "[JEV] request_failed status=%s request_id=%s", error.status, error.request_id
+def api_error(error: "TypeSafeError", model: str) -> None:
+    from typesafe_sdk import (
+        TypeSafeAuthenticationError,
+        TypeSafeBadRequestError,
+        TypeSafeNotFoundError,
     )
-    console.print(
-        f"[red]Jev request failed[/red] (status={error.status}, request_id={error.request_id})."
+
+    logging.getLogger(__name__).info("[JEV] request_failed", exc_info=error)
+    err_console.print(
+        f"[red]Jev request failed:[/red] {escape(' '.join(str(error).split()))}", soft_wrap=True
     )
+    if isinstance(error, TypeSafeAuthenticationError):
+        err_console.print(
+            "Check your key with [cyan]jfo configure[/cyan] or [cyan]TYPESAFE_API_KEY[/cyan]."
+        )
+    elif isinstance(error, TypeSafeBadRequestError | TypeSafeNotFoundError) and re.search(
+        "unknown model|model not found", str(error.body), re.IGNORECASE
+    ):
+        err_console.print(f"Check the model passed to [cyan]--model[/cyan]: {escape(model)}")
     raise typer.Exit(1)
 
 
 def plan_error(error: PlanError) -> None:
-    console.print(f"[red]Plan operation refused:[/red] {error}")
+    err_console.print(f"[red]Plan operation refused:[/red] {error}")
     raise typer.Exit(1)
 
 
 def privacy_error(error: PrivacyError) -> None:
-    console.print(f"[red]Privacy policy error:[/red] {error}")
+    err_console.print(f"[red]Privacy policy error:[/red] {error}")
     raise typer.Exit(1)
 
 
@@ -857,7 +953,7 @@ def configure_logging(verbose: bool) -> None:
     logging.basicConfig(
         level=logging.INFO if verbose else logging.WARNING,
         format="%(message)s",
-        handlers=[RichHandler(show_path=False, rich_tracebacks=True)],
+        handlers=[RichHandler(console=err_console, show_path=False, rich_tracebacks=True)],
         force=True,
     )
     os.environ.setdefault("TYPESAFE_LOG_LEVEL", "INFO" if verbose else "WARNING")

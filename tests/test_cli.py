@@ -1,13 +1,24 @@
+import inspect
 import json
+import shlex
 import subprocess
 import sys
 from importlib.metadata import version
 from pathlib import Path
 
 import click
+import httpx2
 import pytest
+from click.testing import _NamedTextIOWrapper
 from typer.main import get_command
 from typer.testing import CliRunner
+from typesafe_sdk import (
+    TypeSafeAPIConnectionError,
+    TypeSafeAPITimeoutError,
+    TypeSafeAuthenticationError,
+    TypeSafeBadRequestError,
+    TypeSafeRateLimitError,
+)
 
 import jev_file_organizer.classifier as classifier_module
 import jev_file_organizer.cli as cli
@@ -19,6 +30,10 @@ from jev_file_organizer.models import Decision, DecisionStatus, FileEvidence, Fo
 from jev_file_organizer.organizer import create_plan
 
 runner = CliRunner()
+
+
+def normalized(output: str) -> str:
+    return " ".join(click.unstyle(output).replace("│", "").split())
 
 
 def test_cli_import_defers_document_and_model_dependencies() -> None:
@@ -69,16 +84,86 @@ def test_doctor_rejects_symlinked_credentials_without_traceback(
     result = runner.invoke(app, ["doctor", "--path", str(tmp_path)])
 
     assert result.exit_code == 2
-    output = " ".join(click.unstyle(result.output).replace("│", "").split())
-    assert "refusing API key file" in output
+    assert "refusing API key file" in normalized(result.output)
 
 
-def test_help_shows_intelligent_default_opt_out() -> None:
+def test_doctor_does_not_claim_the_key_is_valid(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TYPESAFE_API_KEY", "unchecked")
+
+    result = runner.invoke(app, ["doctor", "--path", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "configured (not validated)" in normalized(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([], True),
+        (["--no-discover"], False),
+        (["--existing-folders-only"], False),
+        (["--discover-folders"], True),
+    ],
+)
+def test_discovery_can_be_disabled_with_new_and_legacy_flags(
+    monkeypatch, arguments: list[str], expected: bool
+) -> None:
+    captured = {}
+    signature = inspect.signature(cli.run)
+
+    def fake_run(*args) -> None:
+        captured.update(signature.bind(*args).arguments)
+
+    monkeypatch.setattr(cli, "run", fake_run)
+
+    result = runner.invoke(app, arguments)
+
+    assert result.exit_code == 0
+    assert captured["discover_folders"] is expected
+
+
+def test_legacy_and_new_discovery_flags_cannot_be_mixed() -> None:
+    result = runner.invoke(app, ["--existing-folders-only", "--discover"])
+
+    assert result.exit_code == 2
+    assert "not both" in normalized(result.stderr)
+
+
+def test_root_help_fits_80_columns_and_documents_every_option() -> None:
+    result = runner.invoke(app, ["--help"], env={"COLUMNS": "80"})
+    output = click.unstyle(result.output)
     command = get_command(app)
-    option = next(param for param in command.params if param.name == "discover_folders")
+    commands = [command, *command.commands.values(), *command.commands["cache"].commands.values()]
 
-    assert "--discover-folders" in option.opts
-    assert "--existing-folders-only" in option.secondary_opts
+    assert result.exit_code == 0
+    assert "…" not in output
+    assert "[skip|rename]" in output
+    assert "Typical flow: jfo → jfo apply <plan-id> → jfo undo" in normalized(output)
+    assert [
+        (each.name, param.name)
+        for each in commands
+        for param in each.params
+        if isinstance(param, click.Option) and not param.hidden and not param.help
+    ] == []
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--path", ".", "undo"], "--path/-p cannot come before 'undo'"),
+        (["--apply", "apply", "plan"], "--apply cannot come before 'apply'"),
+        (["--concurrency", "2", "undo"], "--concurrency cannot come before 'undo'"),
+        (
+            ["-v", "--no-cache", "doctor"],
+            "--cache/--no-cache, --verbose/-v cannot come before 'doctor'",
+        ),
+    ],
+)
+def test_root_options_before_a_subcommand_are_rejected(arguments: list[str], message: str) -> None:
+    result = runner.invoke(app, arguments)
+
+    assert result.exit_code == 2
+    assert message in normalized(result.stderr)
 
 
 def test_folders_option_builds_a_plan_with_requested_names(monkeypatch) -> None:
@@ -307,5 +392,155 @@ def test_undo_reports_legacy_in_tree_plans(tmp_path: Path) -> None:
 
     result = runner.invoke(app, ["undo", "--path", str(tmp_path)])
 
-    assert "Legacy in-tree plans" in result.stdout
-    assert "no applied plans found" in result.stdout
+    assert "Legacy in-tree plans" in result.stderr
+    assert "no applied plans found" in result.stderr
+
+
+class FailingClassifier:
+    cache_namespace = "failing"
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def classify(self, *args) -> list[Decision]:
+        raise self.error
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("error", "arguments", "expected"),
+    [
+        (
+            TypeSafeAuthenticationError(
+                401,
+                {"error": "Cannot authenticate with the provided API key"},
+                httpx2.Headers({"x-typesafe-request-id": "req_0123456789abcdef"}),
+                endpoint="POST https://api.typesafe.example/v1/models/jev-latest/answers",
+            ),
+            [],
+            ["401 Cannot authenticate with the provided API key", "jfo configure"],
+        ),
+        (
+            TypeSafeBadRequestError(400, {"error": "Unknown model: nope-9"}, httpx2.Headers()),
+            ["--model", "nope-9"],
+            ["400 Unknown model: nope-9", "--model: nope-9"],
+        ),
+        (
+            TypeSafeBadRequestError(
+                400,
+                {"error": "bad"},
+                httpx2.Headers(),
+                endpoint="POST https://api.example/v1/models/jev-latest/run",
+            ),
+            [],
+            ["400 bad"],
+        ),
+        (
+            TypeSafeBadRequestError(
+                400, {"error": "Input exceeds context limit for jev-latest."}, httpx2.Headers()
+            ),
+            [],
+            ["400 Input exceeds context limit for jev-latest."],
+        ),
+        (
+            TypeSafeBadRequestError(400, "first line\nsecond line", httpx2.Headers()),
+            [],
+            ["400 first line second line"],
+        ),
+        (
+            TypeSafeRateLimitError(429, {"error": "Slow down on nope-9"}, httpx2.Headers()),
+            ["--model", "nope-9"],
+            ["429 Slow down on nope-9"],
+        ),
+        (
+            TypeSafeAPIConnectionError("Connection error: [Errno 111] Connection refused"),
+            [],
+            ["Connection error: [Errno 111] Connection refused"],
+        ),
+        (TypeSafeAPITimeoutError(10.0), [], ["Request timed out (timeout=10.0)."]),
+    ],
+)
+def test_api_errors_print_the_server_reason_on_stderr(
+    labeled_folder, monkeypatch, error: Exception, arguments: list[str], expected: list[str]
+) -> None:
+    root = labeled_folder[0]
+    monkeypatch.setattr(classifier_module, "JevClassifier", lambda *args: FailingClassifier(error))
+
+    quiet = runner.invoke(app, ["--path", str(root), *arguments])
+    verbose = runner.invoke(app, ["--path", str(root), "-v", *arguments])
+
+    assert quiet.exit_code == verbose.exit_code == 1
+    lines = click.unstyle(quiet.stderr).strip().splitlines()
+    assert len(lines) <= 2
+    assert expected[0] in lines[0]
+    assert all(text in normalized(quiet.stderr) for text in expected)
+    assert ("--model:" in normalized(quiet.stderr)) is any("--model:" in text for text in expected)
+    assert ("jfo configure" in quiet.stderr) is isinstance(error, TypeSafeAuthenticationError)
+    assert "Traceback" not in quiet.output
+    assert expected[0] not in normalized(quiet.stdout)
+    assert "Traceback" in verbose.stderr
+
+
+@pytest.mark.parametrize("name", ["my sample", "audit-:smile:", "[bold]x"])
+def test_preview_hint_names_the_organized_path_on_one_line(labeled_folder, name: str) -> None:
+    root = labeled_folder[0].rename(labeled_folder[0].with_name(name))
+
+    result = runner.invoke(app, ["--path", str(root)], env={"COLUMNS": "80"})
+    plan_id = normalized(result.stdout).split("Plan ID: ")[1].split()[0]
+
+    assert result.exit_code == 0
+    assert any(
+        f"jfo apply {plan_id} --path {shlex.quote(str(root))}" in line
+        for line in click.unstyle(result.stdout).splitlines()
+    )
+
+
+def test_preview_warnings_go_to_stderr(labeled_folder) -> None:
+    root = labeled_folder[0]
+    (root / "secret.txt").write_text("private", encoding="utf-8")
+    (root / ".jfo.toml").write_text('[privacy]\nexclude = ["secret.txt"]\n', encoding="utf-8")
+
+    result = runner.invoke(app, ["--path", str(root)])
+
+    assert result.exit_code == 0
+    assert "Excluded 1 file(s) by privacy policy." in normalized(result.stderr)
+    assert "Excluded" not in result.stdout
+    assert "Organization preview" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("stdin_tty", "stdout_tty", "arguments", "answer", "moved"),
+    [
+        (True, True, [], "n\n", False),
+        (True, True, [], "y\n", True),
+        (True, True, ["--yes"], "", True),
+        (True, False, [], "", True),
+        (False, True, [], "", True),
+        (False, False, [], "", True),
+    ],
+)
+def test_apply_confirms_only_when_stdin_and_stdout_are_terminals(
+    labeled_folder,
+    monkeypatch,
+    stdin_tty: bool,
+    stdout_tty: bool,
+    arguments: list[str],
+    answer: str,
+    moved: bool,
+) -> None:
+    root = labeled_folder[0]
+    monkeypatch.setattr(
+        _NamedTextIOWrapper, "isatty", lambda self: stdin_tty if self is sys.stdin else stdout_tty
+    )
+
+    result = runner.invoke(app, ["--path", str(root), "--apply", *arguments], input=answer)
+
+    assert result.exit_code == 0
+    assert ("Apply 1 moves and create 0 folders? [y/N]" in result.stdout) is (
+        stdin_tty and stdout_tty and not arguments
+    )
+    assert (root / "invoice.txt").exists() is not moved
+    if not moved:
+        assert "jfo apply" in normalized(result.stdout)
