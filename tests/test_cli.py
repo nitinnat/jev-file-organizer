@@ -658,8 +658,22 @@ def test_progress_appears_only_when_stderr_is_a_terminal(
     result = runner.invoke(app, ["--path", str(root)])
 
     assert result.exit_code == 0
-    assert ("1/1…" in click.unstyle(result.stderr)) is tty
-    assert "1/1…" not in result.stdout
+    assert ("1/1 files routed" in click.unstyle(result.stderr)) is tty
+    assert "files routed" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("done", "phase", "text"),
+    [
+        (0, "extract", "Extracting · 0/3 files routed"),
+        (1, "classify", "Asking Jev · 1/3 files routed"),
+        (3, "done", "Finishing · 3/3 files routed"),
+    ],
+)
+def test_progress_names_the_phase_and_counts_routed_files(
+    done: int, phase: str, text: str
+) -> None:
+    assert cli.progress_text(done, 3, phase) == text
 
 
 def test_evaluate_shows_the_predicted_folder_for_low_confidence_files(labeled_folder) -> None:

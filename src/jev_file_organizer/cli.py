@@ -981,7 +981,11 @@ def progress() -> Iterator["Progress"]:
         yield lambda done, total, phase: None
         return
     with err_console.status("Scanning…") as status:
-        yield lambda done, total, phase: status.update(f"{PROGRESS_PHASES[phase]} {done}/{total}…")
+        yield lambda done, total, phase: status.update(progress_text(done, total, phase))
+
+
+def progress_text(done: int, total: int, phase: str) -> str:
+    return f"{PROGRESS_PHASES[phase]} · {done}/{total} files routed"
 
 
 def render_metrics(metrics: "Metrics") -> None:

@@ -71,7 +71,7 @@ A normal run prints:
 - one row per move or collision with its status, confidence, evidence (`text`, or `name only` when Jev judged the filename alone), filename, and destination, up to 50 rows; a final line counts the rows not shown, and `--all` shows every file, including those that stay;
 - the saved plan ID, elapsed time, approval count, and extraction-cache statistics.
 
-Files that stay show no destination. With `--verbose`, they show Jev's best guess, and every row shows its route and confidences. When no file qualifies, JFO prints `Nothing to move` and saves no plan. In a terminal, a progress line on standard error counts extracted and classified files.
+Files that stay show no destination. With `--verbose`, they show Jev's best guess, and every row shows its route and confidences. When no file qualifies, JFO prints `Nothing to move` and saves no plan. In a terminal, a progress line on standard error names the current phase (extracting, asking Jev) and counts files whose routing is complete, such as `Asking Jev · 7/40 files routed`.
 
 Common statuses are:
 
