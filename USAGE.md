@@ -78,6 +78,7 @@ Common statuses are:
 | `low_confidence` | Jev suggested a folder, but the score was too low to move the file. |
 | `no_match` | No supplied or discovered folder was a suitable destination. |
 | `collision` | The destination already contains the same filename and the collision policy prevented a move. |
+| `missing` | The file disappeared between the scan and saving the plan. |
 
 Files that do not qualify remain where they are. The preview itself does not create folders or move files.
 
@@ -89,7 +90,9 @@ Apply exactly the plan you reviewed:
 jfo apply <plan-id>
 ```
 
-Before moving anything, JFO validates the source fingerprints, destinations, and approved folder set saved in the plan. If the tree changed after preview, it refuses unsafe work. An unexpected failure during application triggers rollback.
+Before moving anything, JFO validates the source fingerprints, destinations, and approved folder set saved in the plan. If the tree changed after preview, it refuses unsafe work. It also refuses plans with two moves to the same destination (ignoring letter case) or with paths inside `.git`, `.jfo`, `.venv`, or `__pycache__`. Moves never replace an existing file.
+
+If apply fails or is interrupted, including by Ctrl-C, JFO moves every file back and returns the plan to `preview`. JFO records each completed step in a journal next to the plan, so a crash or hard kill can be recovered: the next `jfo apply <plan-id>` rolls the plan back and then applies it, and `jfo undo <plan-id>` rolls it back and stops.
 
 Undo the latest applied plan:
 
@@ -97,7 +100,25 @@ Undo the latest applied plan:
 jfo undo
 ```
 
-Undo restores the moved files and removes folders that JFO created if they are empty. It refuses to overwrite an occupied original path or restore a file that changed after it was moved. Plans are keyed by the organized folder's absolute path, so run `jfo undo` from the folder's original location; after moving or renaming the folder, JFO reports no applied plans.
+Undo restores the moved files and removes folders that JFO created if they are empty. It refuses to overwrite an occupied original path or restore a file that changed after it was moved. It also refuses to recreate a missing original folder. If undo is interrupted, run `jfo undo <plan-id>` again; it skips files already restored and finishes the rest. Plans are keyed by the organized folder's absolute path, so run `jfo undo` from the folder's original location; after moving or renaming the folder, JFO reports no applied plans.
+
+List the saved plans for a folder, newest first, with their status and move count:
+
+```bash
+jfo plans
+```
+
+A plan moves through these statuses:
+
+| Status | Meaning |
+| --- | --- |
+| `preview` | Saved and not applied. `jfo apply <plan-id>` applies it. |
+| `applying` | Apply was cut off by a crash. The next `jfo apply` or `jfo undo` of this plan rolls it back. |
+| `applied` | Every move finished. `jfo undo` reverses it. |
+| `undoing` | Undo was cut off. `jfo undo` finishes it. |
+| `undone` | Every file is back where it was. |
+
+Only one JFO process at a time can apply, undo, or save plans for a folder; a second one is refused until the first finishes. Unreadable plan files are skipped with a warning.
 
 For a one-command preview and apply:
 
@@ -237,6 +258,7 @@ jfo doctor
 - **Stale extracted evidence:** run with `--refresh-cache`.
 - **Destination already exists:** choose `--collision rename`, or resolve the conflicting file yourself and preview again.
 - **Apply is refused:** the folder changed after preview. Generate a fresh plan and review it.
+- **Another JFO process is changing plans:** wait for the other `jfo` run on the same folder to finish, then retry.
 
 ## Command reference
 
@@ -246,6 +268,7 @@ jfo -f "Finance, Travel"         Preview using supplied root destinations
 jfo candidates                   Explain local candidate generation
 jfo apply <plan-id>              Apply a saved and validated plan
 jfo undo                         Undo the latest applied plan
+jfo plans                        List saved plans and their status
 jfo cache clear --all            Remove every JFO cache
 jfo configure                    Save a TypeSafe API key privately
 jfo doctor                       Check credentials and runtime dependencies

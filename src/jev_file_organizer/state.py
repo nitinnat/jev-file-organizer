@@ -38,9 +38,13 @@ def digest(value: str | Path) -> str:
     return hashlib.sha256(os.fsencode(value)).hexdigest()
 
 
-def write_private(path: Path, text: str) -> None:
-    for directory in reversed([d for d in (path.parent, *path.parent.parents) if not d.exists()]):
+def private_directory(path: Path) -> None:
+    for directory in reversed([d for d in (path, *path.parents) if not d.exists()]):
         directory.mkdir(mode=0o700, exist_ok=True)
+
+
+def write_private(path: Path, text: str) -> None:
+    private_directory(path.parent)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
         stream.write(text)
