@@ -150,7 +150,10 @@ def main(
         ),
     ] = 2,
     cache: Annotated[
-        bool, typer.Option("--cache/--no-cache", help="Use the per-folder extraction cache.")
+        bool,
+        typer.Option(
+            "--cache/--no-cache", help="Use the extraction cache in your user cache directory."
+        ),
     ] = True,
     refresh_cache: RefreshCache = False,
     include_hidden: IncludeHidden = False,
@@ -287,7 +290,7 @@ def initialize(
     root = validated_root(path)
     created = initialize_configs(root, recursive)
     if created:
-        console.print(f"[green]Created {len(created)} configuration file(s).[/green]")
+        console.print(f"[green]Created {plural(len(created), 'configuration file')}.[/green]")
         for config_path in created:
             console.print(f"  {config_path.relative_to(root)}")
     else:
@@ -355,10 +358,10 @@ def candidates(
     for parent, name, reason in rows:
         table.add_row(str(parent) if str(parent) != "." else "root", name, reason)
     console.print(table)
-    console.print(f"[dim]{len(rows)} candidates; no Jev request was made.[/dim]")
+    console.print(f"[dim]{plural(len(rows), 'candidate')}; no Jev request was made.[/dim]")
     if omitted:
         err_console.print(
-            f"[yellow]{omitted} more candidates omitted "
+            f"[yellow]{plural(omitted, 'more candidate')} omitted "
             f"(limit {MAX_CANDIDATES} per folder).[/yellow]"
         )
 
@@ -434,8 +437,8 @@ def inspect_cache(
 
     files, entries, classifications, size = inspect_caches(validated_root(path))
     console.print(
-        f"{files} cache file(s), {entries} extraction(s), "
-        f"{classifications} classification(s), {size} bytes."
+        f"{plural(files, 'cache file')}, {plural(entries, 'extraction')}, "
+        f"{plural(classifications, 'classification')}, {plural(size, 'byte')}."
     )
 
 
@@ -457,7 +460,7 @@ def clear_cache(
         console.print(f"[green]Removed {removed_home}.[/green]")
         return
     removed = clear_caches(validated_root(path))
-    console.print(f"[green]Removed {removed} cache file(s).[/green]")
+    console.print(f"[green]Removed {plural(removed, 'cache file')}.[/green]")
 
 
 @app.command("apply")
@@ -468,13 +471,10 @@ def apply_saved(
 ) -> None:
     """Apply a previously previewed plan after validating every source."""
     configure_logging(verbose)
-    try:
-        result = plan_store(validated_root(path)).apply(plan_id)
-    except PlanError as error:
-        plan_error(error)
+    result = apply_plan(plan_store(validated_root(path)), plan_id)
     console.print(
-        f"[green]Applied plan {result['id']}:[/green] {result['moves']} moves, "
-        f"{result['folders']} folders created."
+        f"[green]Applied plan {result['id']}:[/green] {plural(result['moves'], 'move')}, "
+        f"{plural(result['folders'], 'folder')} created."
     )
 
 
@@ -489,10 +489,15 @@ def undo_saved(
 ) -> None:
     """Reverse an applied plan, or recover an interrupted one."""
     configure_logging(verbose)
+    store = plan_store(validated_root(path))
     try:
-        result = plan_store(validated_root(path)).undo(plan_id)
+        plan_id = plan_id or store.latest()
+        result = store.undo(plan_id)
     except PlanError as error:
         plan_error(error)
+    except KeyboardInterrupt:
+        err_console.print(f"Interrupted: run jfo undo {plan_id} to finish restoring.")
+        raise typer.Exit(130) from None
     if result.get("rolled_back"):
         console.print(
             f"[green]Rolled back the interrupted apply of plan {result['id']}; "
@@ -500,8 +505,8 @@ def undo_saved(
         )
         return
     console.print(
-        f"[green]Undid plan {result['id']}:[/green] {result['moves']} moves, "
-        f"{result['folders']} empty folders removed."
+        f"[green]Undid plan {result['id']}:[/green] {plural(result['moves'], 'move')}, "
+        f"{plural(result['folders'], 'empty folder')} removed."
     )
 
 
@@ -615,8 +620,9 @@ def evaluate_command(
     render_metrics(metrics)
     if cache.classification_hits:
         err_console.print(
-            f"[yellow]Latency includes {cache.classification_hits} cached "
-            "classifications; it is not model latency.[/yellow]"
+            f"[yellow]Latency includes "
+            f"{plural(cache.classification_hits, 'cached classification')}; "
+            "it is not model latency.[/yellow]"
         )
     render_analysis(analysis)
     if report:
@@ -715,18 +721,29 @@ def run(
     render_proposed_folders(root, result.proposed_folders)
     if result.omitted_candidates:
         err_console.print(
-            f"[yellow]{result.omitted_candidates} more folder candidates not sent to Jev "
+            f"[yellow]{plural(result.omitted_candidates, 'more folder candidate')} "
+            "not sent to Jev "
             "(limit reached).[/yellow]"
         )
     if result.excluded_files:
         err_console.print(
-            f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"
+            f"[yellow]Excluded {plural(len(result.excluded_files), 'file')} "
+            "by privacy policy.[/yellow]"
         )
+    if not result.decisions:
+        hidden = not include_hidden and any(
+            child.name.startswith(".") and child.name != ".jfo.toml" for child in root.iterdir()
+        )
+        console.print(
+            f"No files to organize in {escape(str(root))}."
+            + (" (hidden files are skipped; use --include-hidden)" if hidden else "")
+        )
+        return
     resolve_collisions(result.decisions, collision)
     render_plan(root, result.decisions, show_all, verbose)
     moved = sum(decision.status == DecisionStatus.MOVE for decision in result.decisions)
     if not moved:
-        console.print(f"Nothing to move: {len(result.decisions)} files stay where they are.")
+        console.print(f"Nothing to move: {plural(len(result.decisions), 'file')} left in place.")
         return
     plan_id = store.create(result.decisions, result.proposed_folders, threshold, model)
     console.print(f"[cyan]Plan ID:[/cyan] {plan_id}")
@@ -736,37 +753,53 @@ def run(
         and sys.stdin.isatty()
         and sys.stdout.isatty()
         and not typer.confirm(
-            f"Apply {moved} moves and create {len(result.proposed_folders)} folders?"
+            f"Apply {plural(moved, 'move')} and create "
+            f"{plural(len(result.proposed_folders), 'folder')}?"
         )
     ):
         should_apply = False
     if should_apply:
-        try:
-            applied = store.apply(plan_id)
-        except PlanError as error:
-            plan_error(error)
+        applied = apply_plan(store, plan_id)
         console.print(
-            f"[green]Applied {applied['moves']} moves and created "
-            f"{applied['folders']} folders.[/green]"
+            f"[green]Applied {plural(applied['moves'], 'move')} and created "
+            f"{plural(applied['folders'], 'folder')}.[/green]"
         )
-    mode = "applied" if should_apply else "previewed"
     console.print(
-        f"\n[bold]{mode.capitalize()} {len(result.decisions)} files in "
+        f"\n[bold]Previewed {plural(len(result.decisions), 'file')} in "
         f"{time.perf_counter() - started:.2f}s; "
         f"{moved} approved at confidence >= {threshold:.2f}.[/bold]"
     )
     if cache:
         console.print(
-            f"[dim]Extraction cache: {extractor.cache.hits} hits, "
-            f"{extractor.cache.misses} misses.[/dim]"
+            f"[dim]Extraction cache: {plural(extractor.cache.hits, 'hit')}, "
+            f"{plural(extractor.cache.misses, 'miss', 'misses')}.[/dim]"
         )
         console.print(
-            f"[dim]Jev classification cache: {extractor.cache.classification_hits} hits, "
-            f"{extractor.cache.classification_misses} misses.[/dim]"
+            f"[dim]Jev classification cache: "
+            f"{plural(extractor.cache.classification_hits, 'hit')}, "
+            f"{plural(extractor.cache.classification_misses, 'miss', 'misses')}.[/dim]"
         )
     if not should_apply:
         target = "" if root == Path.cwd() else f" --path {shlex.quote(str(root))}"
         typer.echo(f"Run jfo apply {plan_id}{target} to perform this exact plan.")
+
+
+def apply_plan(store: PlanStore, plan_id: str) -> dict[str, object]:
+    try:
+        return store.apply(plan_id)
+    except PlanError as error:
+        plan_error(error)
+    except KeyboardInterrupt:
+        err_console.print(
+            "Interrupted: rolled back; nothing changed."
+            if store.load(plan_id)["status"] == "preview"
+            else f"Interrupted: run jfo undo {plan_id} to recover."
+        )
+        raise typer.Exit(130) from None
+
+
+def plural(count: int, singular: str, plural_form: str = "") -> str:
+    return f"{count} {singular if count == 1 else plural_form or singular + 's'}"
 
 
 def validated_root(path: Path) -> Path:

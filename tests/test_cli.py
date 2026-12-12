@@ -23,7 +23,7 @@ from typesafe_sdk import (
 
 import jev_file_organizer.classifier as classifier_module
 import jev_file_organizer.cli as cli
-from jev_file_organizer import config
+from jev_file_organizer import config, plans
 from jev_file_organizer.cli import app
 from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance
@@ -507,7 +507,7 @@ def test_preview_warnings_go_to_stderr(labeled_folder) -> None:
     result = runner.invoke(app, ["--path", str(root)])
 
     assert result.exit_code == 0
-    assert "Excluded 1 file(s) by privacy policy." in normalized(result.stderr)
+    assert "Excluded 1 file by privacy policy." in normalized(result.stderr)
     assert "Excluded" not in result.stdout
     assert "Organization preview" in result.stdout
 
@@ -540,7 +540,7 @@ def test_apply_confirms_only_when_stdin_and_stdout_are_terminals(
     result = runner.invoke(app, ["--path", str(root), "--apply", *arguments], input=answer)
 
     assert result.exit_code == 0
-    assert ("Apply 1 moves and create 0 folders? [y/N]" in result.stdout) is (
+    assert ("Apply 1 move and create 0 folders? [y/N]" in result.stdout) is (
         stdin_tty and stdout_tty and not arguments
     )
     assert (root / "invoice.txt").exists() is not moved
@@ -578,7 +578,7 @@ def test_abstentions_show_no_destination_and_save_no_plan(labeled_folder) -> Non
     assert "invoice.txt" in quiet.stdout
     assert "Finance" not in quiet.stdout
     assert "(best guess: Finance)" in normalized(verbose.stdout)
-    assert "Nothing to move: 1 files stay where they are." in normalized(quiet.stdout)
+    assert "Nothing to move: 1 file left in place." in normalized(quiet.stdout)
     hidden = runner.invoke(app, ["--path", str(root), "-t", "0.96"])
     assert "invoice.txt" not in hidden.stdout
     assert "… 1 more (use --all)" in click.unstyle(hidden.stdout)
@@ -626,7 +626,7 @@ def test_apply_prints_the_plan_once(labeled_folder) -> None:
 
     assert result.exit_code == 0
     assert sum(line.startswith("│ move") for line in lines) == 1
-    assert "Applied 1 moves" in normalized(result.stdout)
+    assert "Applied 1 move and created 0 folders." in normalized(result.stdout)
 
 
 @pytest.mark.parametrize(("arguments", "rows"), [([], 50), (["--all"], 56)])
@@ -700,7 +700,7 @@ def test_cached_filename_only_evidence_stays_labelled(labeled_folder, monkeypatc
     second = runner.invoke(app, ["--path", str(root)])
 
     assert first.exit_code == second.exit_code == 0
-    assert "Extraction cache: 1 hits" in click.unstyle(second.stdout)
+    assert "Extraction cache: 1 hit," in click.unstyle(second.stdout)
     assert "name only" in second.stdout
 
 
@@ -720,10 +720,86 @@ def test_saved_plan_matches_the_preview_when_a_destination_fills_before_saving(
     result = runner.invoke(app, ["--path", str(root), "--collision", collision])
     [document] = PlanStore(root).documents()
     [saved] = [item for item in document["decisions"] if item["source"] == "invoice.txt"]
-    monkeypatch.undo()
     applied = runner.invoke(app, ["apply", document["id"], "--path", str(root)])
 
     assert result.exit_code == 0
     assert (saved["status"], saved["destination"]) == ("move", "Finance/Taxes/invoice.txt")
     assert applied.exit_code == 1
+    assert "destination exists" in normalized(applied.stderr)
     assert (root / "invoice.txt").read_text(encoding="utf-8") == "tax invoice"
+
+
+@pytest.mark.parametrize("contents", ["[]", "null", "{}"])
+@pytest.mark.parametrize(("arguments", "exit_code"), [(["plans"], 0), (["undo"], 1)])
+def test_wrong_shape_plan_files_are_skipped(
+    tmp_path: Path, contents: str, arguments: list[str], exit_code: int
+) -> None:
+    directory = PlanStore(tmp_path).directory
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "20261212-000000-000001.json").write_text(contents, encoding="utf-8")
+
+    result = runner.invoke(app, [*arguments, "--path", str(tmp_path)])
+
+    assert result.exit_code == exit_code
+    assert "not a JFO plan" in normalized(result.stderr)
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.parametrize(("name", "hint"), [(None, False), (".secret", True)])
+def test_an_empty_folder_says_there_is_nothing_to_organize(
+    tmp_path: Path, monkeypatch, name: str | None, hint: bool
+) -> None:
+    if name:
+        (tmp_path / name).write_text("hidden", encoding="utf-8")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    monkeypatch.setattr(classifier_module, "JevClassifier", lambda *args: FinanceTaxesClassifier())
+
+    result = runner.invoke(app, ["--path", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert f"No files to organize in {tmp_path}." in normalized(result.stdout)
+    assert ("use --include-hidden" in result.stdout) is hint
+    assert "Summary" not in result.stdout
+    assert not list(PlanStore(tmp_path).directory.glob("*"))
+
+
+def interrupt_after_first_move(monkeypatch) -> None:
+    real = plans.move_no_replace
+    calls = []
+
+    def move(source: Path, target: Path) -> None:
+        real(source, target)
+        if not source.name.startswith(".jfo-") and not calls:
+            calls.append(source)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(plans, "move_no_replace", move)
+
+
+def test_interrupted_apply_rolls_back_and_says_so(labeled_folder, monkeypatch) -> None:
+    root = labeled_folder[0]
+    preview = runner.invoke(app, ["--path", str(root)])
+    plan_id = normalized(preview.stdout).split("Plan ID: ")[1].split()[0]
+    interrupt_after_first_move(monkeypatch)
+
+    result = runner.invoke(app, ["apply", plan_id, "--path", str(root)])
+
+    assert result.exit_code == 130
+    assert "Interrupted: rolled back; nothing changed." in normalized(result.stderr)
+    assert "PLAN_ROLLBACK" not in result.output
+    assert (root / "invoice.txt").is_file()
+
+
+def test_interrupted_undo_says_how_to_finish(labeled_folder, monkeypatch) -> None:
+    root = labeled_folder[0]
+    applied = runner.invoke(app, ["--path", str(root), "--apply"])
+    [plan_id] = [document["id"] for document in PlanStore(root).documents()]
+    interrupt_after_first_move(monkeypatch)
+
+    result = runner.invoke(app, ["undo", "--path", str(root)])
+    finished = runner.invoke(app, ["undo", plan_id, "--path", str(root)])
+
+    assert applied.exit_code == finished.exit_code == 0
+    assert result.exit_code == 130
+    assert f"Interrupted: run jfo undo {plan_id} to finish restoring." in normalized(result.stderr)
+    assert (root / "invoice.txt").is_file()

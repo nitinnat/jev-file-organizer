@@ -18,6 +18,7 @@ from .scanner import IGNORED_DIRECTORIES
 from .state import plan_directory, private_directory, sync, sync_directory, write_private
 
 logger = logging.getLogger(__name__)
+PLAN_KEYS = {"id", "created_at", "status", "folders", "decisions"}
 
 PLAN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 COMPOUND_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")
@@ -365,7 +366,7 @@ class PlanStore:
         )
         forward = [entry for entry in records[:split] if entry[0] == "begin"]
         staged = {entry[2]: entry[3:] for entry in records[:split] if entry[0] == "staged"}
-        logger.warning("[PLAN_ROLLBACK] id=%s records=%d", plan_id, len(records))
+        logger.info("[PLAN_ROLLBACK] id=%s records=%d", plan_id, len(records))
         try:
             with open_journal(self._journal(plan_id), self.root) as journal:
                 journal.record("rollback")
@@ -496,9 +497,12 @@ class PlanStore:
 
 def read_plan(path: Path) -> dict[str, object]:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise PlanError(f"unreadable plan file {path.name}: {error}") from error
+    if not isinstance(document, dict) or not document.keys() >= PLAN_KEYS:
+        raise PlanError(f"unreadable plan file {path.name}: not a JFO plan")
+    return document
 
 
 def journal_ends(path: Path) -> tuple[str | None, str | None]:

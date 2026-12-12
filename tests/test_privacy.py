@@ -89,7 +89,7 @@ def test_payload_preview_and_cache_commands(tmp_path: Path) -> None:
 
     inspection = runner.invoke(app, ["cache", "inspect", str(tmp_path)])
     assert inspection.exit_code == 0
-    assert "1 cache file(s)" in click.unstyle(inspection.stdout)
+    assert "1 cache file," in click.unstyle(inspection.stdout)
 
     cleared = runner.invoke(app, ["cache", "clear", str(tmp_path)])
     assert cleared.exit_code == 0
