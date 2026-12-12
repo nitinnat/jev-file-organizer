@@ -2,6 +2,7 @@ import logging
 import os
 import shutil
 import sys
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -381,9 +382,9 @@ def evaluate_command(
     from typesafe_sdk import TypeSafeAPIError
 
     from .classifier import JevClassifier
-    from .evaluation import analyze, evaluate, load_manifest, write_report
+    from .evaluation import accepted_hops, analyze, evaluate, load_manifest, write_report
     from .extraction import TextExtractor
-    from .organizer import create_plan
+    from .organizer import create_plan, format_route, select_batches
 
     configure_logging(verbose)
     root = validated_root(path)
@@ -391,44 +392,77 @@ def evaluate_command(
     if not 0 < target_precision <= 1:
         raise typer.BadParameter("target precision must be above 0 and at most 1")
     calibration_thresholds = parse_thresholds(thresholds, threshold)
-    api_key = require_api_key(root)
     privacy = privacy_policy(root)
+    selection = select_batches(root, privacy)
+    try:
+        expected = load_manifest(
+            manifest,
+            root,
+            {str(source.relative_to(root)) for batch in selection[0] for source in batch.files},
+        )
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    api_key = require_api_key(root)
     classifier = JevClassifier(api_key, model, privacy)
     try:
         extractor = TextExtractor(max_chars, max_pages, privacy=privacy)
         decisions, latency = create_plan(
-            root, classifier, extractor, MIN_THRESHOLD, privacy=privacy
+            root, classifier, extractor, MIN_THRESHOLD, privacy=privacy, selection=selection
         )
     except TypeSafeAPIError as error:
         api_error(error)
     finally:
         classifier.close()
 
-    expected = load_manifest(manifest)
-    try:
-        analysis = analyze(
-            root,
-            decisions,
-            expected,
-            calibration_thresholds,
-            threshold,
-            target_precision,
-        )
-    except ValueError as error:
-        raise typer.BadParameter(str(error)) from error
+    analysis = analyze(
+        root,
+        decisions,
+        expected,
+        calibration_thresholds,
+        threshold,
+        target_precision,
+    )
     metrics = evaluate(root, decisions, expected, latency, threshold)
     for decision in decisions:
-        if decision.destination is not None:
-            decision.status = (
-                DecisionStatus.MOVE
-                if decision.confidence >= threshold
-                else DecisionStatus.LOW_CONFIDENCE
-            )
+        accepted = accepted_hops(decision, root, threshold)
+        if route := accepted or decision.hops[:1]:
+            shown = route[-1]
+            decision.hops = route
+            decision.destination = root / shown.folder / decision.source.name
+            decision.choice = shown.choice
+            decision.probabilities = shown.probabilities
+            decision.request_id = shown.request_id
+            decision.confidence = min(hop.confidence for hop in route)
+            decision.status = DecisionStatus.MOVE if accepted else DecisionStatus.LOW_CONFIDENCE
+            decision.detail = format_route(route)
+    cache = extractor.cache
     render_plan(root, decisions, apply=False)
     render_metrics(metrics)
+    if cache.classification_hits:
+        console.print(
+            f"[yellow]Latency includes {cache.classification_hits} cached "
+            "classifications; it is not model latency.[/yellow]"
+        )
     render_analysis(analysis)
     if report:
-        write_report(report, root, decisions, metrics, analysis)
+        write_report(
+            report,
+            root,
+            decisions,
+            metrics,
+            analysis,
+            {
+                "model": model,
+                "threshold": threshold,
+                "thresholds": calibration_thresholds,
+                "target_precision": target_precision,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "jfo_version": version(PACKAGE_NAME),
+                "classification_cache_hits": cache.classification_hits,
+                "classification_cache_misses": cache.classification_misses,
+                "latency_cached": cache.classification_hits > 0,
+            },
+        )
         console.print(f"[green]Report written to {report}[/green]")
 
 
@@ -699,7 +733,7 @@ def render_analysis(analysis: "EvaluationAnalysis") -> None:
     else:
         console.print(
             f"[green]Recommended threshold on this corpus: "
-            f"{analysis.recommended_threshold:.2f}[/green] "
+            f"{analysis.recommended_threshold}[/green] "
             f"(target precision {analysis.target_precision:.0%})."
         )
 
