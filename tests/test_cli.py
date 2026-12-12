@@ -44,7 +44,7 @@ def test_version_is_available_without_configuration() -> None:
     result = runner.invoke(app, ["--version"])
 
     assert result.exit_code == 0
-    assert result.stdout.strip() == version("jev-file-organizer")
+    assert click.unstyle(result.stdout).strip() == version("jev-file-organizer")
 
 
 def test_doctor_reports_missing_credentials(tmp_path: Path, monkeypatch) -> None:

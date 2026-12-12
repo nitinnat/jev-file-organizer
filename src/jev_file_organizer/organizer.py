@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from .discovery import DiscoveryCorpus, build_corpus
+from .discovery import DiscoveryCorpus, FolderIndex, build_corpus
 from .extraction import TextExtractor
 from .folder_config import FolderGuidance, load_guidance, read_folder_config
 from .models import (
@@ -19,9 +19,11 @@ from .models import (
     ProposedFolder,
 )
 from .privacy import PrivacyPolicy
-from .scanner import child_folders, scan
+from .scanner import child_folders, creatable, scan
 
 logger = logging.getLogger(__name__)
+
+Selection = tuple[list[FolderBatch], list[Path], tuple[Path, ...]]
 
 
 class Classifier(Protocol):
@@ -51,6 +53,7 @@ class PlanningResult:
     proposed_folders: list[ProposedFolder]
     latency_seconds: float
     excluded_files: list[Path]
+    omitted_candidates: int
 
 
 def create_plan(
@@ -60,7 +63,7 @@ def create_plan(
     threshold: float,
     include_hidden: bool = False,
     privacy: PrivacyPolicy | None = None,
-    selection: tuple[list[FolderBatch], list[Path]] | None = None,
+    selection: Selection | None = None,
 ) -> tuple[list[Decision], float]:
     result = create_intelligent_plan(
         root,
@@ -85,7 +88,7 @@ def create_intelligent_plan(
     min_folder_files: int = 2,
     requested_folders: tuple[str, ...] = (),
     privacy: PrivacyPolicy | None = None,
-    selection: tuple[list[FolderBatch], list[Path]] | None = None,
+    selection: Selection | None = None,
 ) -> PlanningResult:
     started = time.perf_counter()
     all_proposed: list[ProposedFolder] = []
@@ -93,8 +96,9 @@ def create_intelligent_plan(
     source_order: list[Path] = []
     routes: dict[Path, list[Hop]] = {}
     privacy = privacy or PrivacyPolicy()
+    omitted_candidates = 0
     try:
-        batches, excluded_files = selection or select_batches(
+        batches, excluded_files, folders = selection or select_batches(
             root,
             privacy,
             include_hidden=include_hidden,
@@ -107,6 +111,7 @@ def create_intelligent_plan(
                 pending[batch.parent] = [extractor.extract(path) for path in batch.files]
                 source_order.extend(batch.files)
 
+        index = FolderIndex(folders) if discover_folders else None
         # claim: 2026-10-03-complete-hierarchical-routing
         while pending:
             parent = min(
@@ -143,6 +148,7 @@ def create_intelligent_plan(
                     )
                     for name in requested
                     if name.casefold() not in existing
+                    and creatable(parent / name, include_hidden)
                 ]
                 options.extend(
                     FolderOption(
@@ -153,7 +159,8 @@ def create_intelligent_plan(
                     for folder in proposed
                 )
             elif discover_folders and len(evidence) >= min_folder_files:
-                corpus = build_corpus(evidence, child_paths, guidance.candidate_names)
+                corpus = build_corpus(evidence, parent, index, guidance.candidate_names)
+                omitted_candidates += corpus.omitted_candidates
                 proposed = sorted(
                     classifier.discover(
                         parent,
@@ -247,6 +254,7 @@ def create_intelligent_plan(
         proposed_folders=all_proposed,
         latency_seconds=time.perf_counter() - started,
         excluded_files=excluded_files,
+        omitted_candidates=omitted_candidates,
     )
 
 
@@ -255,19 +263,20 @@ def select_batches(
     privacy: PrivacyPolicy,
     include_hidden: bool = False,
     include_without_destinations: bool = False,
-) -> tuple[list[FolderBatch], list[Path]]:
-    batches = []
-    excluded: list[Path] = []
-    for batch in scan(
+) -> Selection:
+    batches, folders = scan(
         root,
         include_hidden=include_hidden,
         include_without_destinations=include_without_destinations,
-    ):
+    )
+    selected = []
+    excluded: list[Path] = []
+    for batch in batches:
         included = []
         for path in batch.files:
             (excluded if privacy.excludes(root, path) else included).append(path)
-        batches.append(FolderBatch(batch.parent, tuple(included), batch.destinations))
-    return batches, excluded
+        selected.append(FolderBatch(batch.parent, tuple(included), batch.destinations))
+    return selected, excluded, folders
 
 
 def format_route(hops: list[Hop]) -> str:

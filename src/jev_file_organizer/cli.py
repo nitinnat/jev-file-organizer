@@ -196,7 +196,7 @@ def candidates(
     include_hidden: Annotated[bool, typer.Option("--include-hidden")] = False,
 ) -> None:
     """Show every locally generated folder candidate before Jev filtering."""
-    from .discovery import build_corpus
+    from .discovery import MAX_CANDIDATES, FolderIndex, build_corpus
     from .extraction import TextExtractor
 
     root = validated_root(path)
@@ -205,17 +205,17 @@ def candidates(
         root, max_chars, max_pages, refresh_cache=refresh_cache, privacy=privacy
     )
     rows = []
+    omitted = 0
+    batches, folders = scan(root, include_hidden=include_hidden, include_without_destinations=True)
+    index = FolderIndex(folders)
     try:
-        for batch in scan(
-            root,
-            include_hidden=include_hidden,
-            include_without_destinations=True,
-        ):
+        for batch in batches:
             evidence = [
                 extractor.extract(file) for file in batch.files if not privacy.excludes(root, file)
             ]
             guidance = load_guidance(root, batch.parent)
-            corpus = build_corpus(evidence, batch.destinations, guidance.candidate_names)
+            corpus = build_corpus(evidence, batch.parent, index, guidance.candidate_names)
+            omitted += corpus.omitted_candidates
             rows.extend(
                 (batch.parent.relative_to(root), name, reason)
                 for name, reason in zip(
@@ -237,6 +237,11 @@ def candidates(
         table.add_row(str(parent) if str(parent) != "." else "root", name, reason)
     console.print(table)
     console.print(f"[dim]{len(rows)} candidates; no Jev request was made.[/dim]")
+    if omitted:
+        console.print(
+            f"[yellow]{omitted} more candidates omitted "
+            f"(limit {MAX_CANDIDATES} per folder).[/yellow]"
+        )
 
 
 @app.command()
@@ -256,11 +261,8 @@ def payloads(
     outbound = []
     excluded = []
     try:
-        for batch in scan(
-            root,
-            include_hidden=include_hidden,
-            include_without_destinations=True,
-        ):
+        batches, _ = scan(root, include_hidden=include_hidden, include_without_destinations=True)
+        for batch in batches:
             guidance = load_guidance(root, batch.parent)
             folders = [
                 {
@@ -534,6 +536,11 @@ def run(
         classifier.close()
 
     render_proposed_folders(root, result.proposed_folders)
+    if result.omitted_candidates:
+        console.print(
+            f"[yellow]{result.omitted_candidates} more folder candidates not sent to Jev "
+            "(limit reached).[/yellow]"
+        )
     if result.excluded_files:
         console.print(
             f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"

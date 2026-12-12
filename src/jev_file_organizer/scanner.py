@@ -27,17 +27,27 @@ def child_folders(parent: Path, include_hidden: bool = False) -> tuple[Path, ...
     )
 
 
+def creatable(path: Path, include_hidden: bool = False) -> bool:
+    return (
+        not os.path.lexists(path)
+        and path.name not in IGNORED_DIRECTORIES | IGNORED_FILES
+        and (include_hidden or not path.name.startswith("."))
+    )
+
+
 def scan(
     root: Path,
     include_hidden: bool = False,
     include_without_destinations: bool = False,
-) -> list[FolderBatch]:
+) -> tuple[list[FolderBatch], tuple[Path, ...]]:
     logger.info("[SCAN] start root=%s include_hidden=%s", root, include_hidden)
     batches: list[FolderBatch] = []
     excluded = state_directories()
+    folders: list[Path] = []
 
     for parent, directory_names, file_names in os.walk(root, followlinks=False):
         parent_path = Path(parent)
+        folders.append(parent_path)
         directory_names[:] = sorted(
             name
             for name in directory_names
@@ -66,4 +76,4 @@ def scan(
         len(batches),
         sum(len(batch.files) for batch in batches),
     )
-    return batches
+    return batches, tuple(folders)
