@@ -61,10 +61,9 @@ class PlanError(RuntimeError):
 
 
 class Journal:
-    def __init__(self, stream: TextIO, root: Path, plan_id: str) -> None:
+    def __init__(self, stream: TextIO, root: Path) -> None:
         self.stream = stream
         self.root = root
-        self.plan_id = plan_id
 
     def record(self, *entry: str | int | None) -> None:
         self.stream.write(json.dumps(entry) + "\n")
@@ -75,26 +74,31 @@ class Journal:
         for path in (source, target):
             if path is not None:
                 require_real_parents(self.root, path)
-        if source is not None and not regular_file(source):
-            raise PlanError(f"plan conflict: {source} is no longer a regular file")
         key = (source and str(source), str(target))
-        self.record("begin", *key, *(identity(source) if source else ()))
-        created = None
         if source is None:
-            staging = staging_folder(target, self.plan_id)
+            staging = target.with_name(f".jfo-{os.urandom(4).hex()}")
+            self.record("begin", *key, str(staging))
             staging.mkdir()
             created = identity(staging)
             self.record("staged", *key, *created)
-            source = staging
+            move_no_replace(staging, target)
+            self.record("done", *key, *created)
+            return created
+        recorded = regular_identity(source)
+        if recorded is None:
+            raise PlanError(f"plan conflict: {source} is no longer a regular file")
+        self.record("begin", *key, *recorded)
         move_no_replace(source, target)
-        self.record("done", *key, *(created or ()))
-        return created
+        self.record("done", *key)
+        return None
 
 
 @contextmanager
 def open_journal(path: Path, root: Path, kind: str | None = None) -> Iterator[Journal]:
+    if kind:
+        sync_directory(path.parent)
     with open(path, "w" if kind else "a", encoding="utf-8") as stream:
-        journal = Journal(stream, root, path.stem)
+        journal = Journal(stream, root)
         if kind:
             journal.record(kind)
             sync_directory(path.parent)
@@ -170,7 +174,7 @@ class PlanStore:
                 self._roll_back(plan_id, document)
             if refusal := APPLY_REFUSALS.get(document["status"]):
                 raise PlanError(f"plan {plan_id} {refusal.format(id=plan_id)}")
-            if interrupted := self.interrupted():
+            if interrupted := self.interrupted(excluding=plan_id):
                 raise PlanError(
                     f"plan {interrupted['id']} was interrupted while {interrupted['status']}; "
                     f"run jfo undo {interrupted['id']} to recover it first"
@@ -216,6 +220,11 @@ class PlanStore:
                 return {"id": plan_id, "rolled_back": True}
             if document["status"] not in {"applied", "undoing"}:
                 raise PlanError(f"plan {plan_id} is {document['status']}, not applied")
+            if interrupted := self.interrupted(excluding=plan_id):
+                raise PlanError(
+                    f"plan {interrupted['id']} was interrupted while {interrupted['status']}; "
+                    f"run jfo undo {interrupted['id']} to recover it first"
+                )
             resuming = document["status"] == "undoing"
             records = self._records(plan_id) if resuming else []
             begun = {(entry[1], entry[2]): entry[3:] for entry in records if entry[0] == "begin"}
@@ -227,7 +236,7 @@ class PlanStore:
             for source, destination, move in moves:
                 require_real_parents(self.root, source)
                 recorded = begun.get((str(destination), str(source)))
-                if recorded and regular_file(source) and identity(source) == recorded:
+                if recorded and regular_identity(source) == recorded:
                     continue
                 require_real_parents(self.root, destination)
                 check_undo(source, destination, move["fingerprint"])
@@ -245,6 +254,9 @@ class PlanStore:
                         document["folders"], key=lambda item: len(Path(item["path"]).parts)
                     )[::-1]:
                         path = self._resolve(folder["path"])
+                        if not os.path.lexists(path):
+                            continue
+                        require_real_parents(self.root, path)
                         if remove_owned_folder(path, folder.get("identity")):
                             removed += 1
                     sync_directories(
@@ -298,8 +310,15 @@ class PlanStore:
             "absolute path, so run from its original location if it moved"
         )
 
-    def interrupted(self) -> dict[str, object] | None:
-        return next((doc for doc in self.documents() if doc["status"] in INTERRUPTED), None)
+    def interrupted(self, excluding: str | None = None) -> dict[str, object] | None:
+        return next(
+            (
+                document
+                for document in self.documents()
+                if document["status"] in INTERRUPTED and document["id"] != excluding
+            ),
+            None,
+        )
 
     def _status(self, plan_id: str, document: dict[str, object]) -> str:
         status = document.get("status")
@@ -332,7 +351,7 @@ class PlanStore:
             if destination in sources:
                 raise PlanError(f"plan moves a file onto another planned source: {destination}")
             destinations.add(destination)
-            if not regular_file(source):
+            if regular_identity(source) is None:
                 raise stale(f"source is missing: {source}")
             if fingerprint(source) != move["fingerprint"]:
                 raise stale(f"source changed: {source}")
@@ -355,10 +374,14 @@ class PlanStore:
                 for _, source, target, *recorded in reversed(forward):
                     target = Path(target)
                     if source is None:
-                        remove_owned_folder(target, staged.get(str(target)))
-                        staging = staging_folder(target, plan_id)
-                        if staging.is_dir() and not staging.is_symlink():
-                            staging.rmdir()
+                        staging = Path(recorded[0])
+                        if not (os.path.lexists(target) or os.path.lexists(staging)):
+                            continue
+                        require_real_parents(self.root, target)
+                        owned = staged.get(str(target))
+                        remove_owned_folder(target, owned)
+                        if os.path.lexists(staging) and not remove_owned_folder(staging, owned):
+                            logger.warning("[PLAN_ROLLBACK] kept unrecognised folder %s", staging)
                         continue
                     source = Path(source)
                     require_real_parents(self.root, source)
@@ -445,13 +468,12 @@ class PlanStore:
         return str(path.resolve().relative_to(self.root))
 
     def _resolve(self, relative: str) -> Path:
-        path = self.root / relative
-        path = path.parent.resolve() / path.name
-        if path.name in {"", ".", ".."} or not path.is_relative_to(self.root):
+        parts = Path(relative).parts
+        if Path(relative).is_absolute() or not parts or ".." in parts:
             raise PlanError(f"plan path escapes root: {relative}")
-        if IGNORED_DIRECTORIES.intersection(path.relative_to(self.root).parts):
+        if IGNORED_DIRECTORIES.intersection(parts):
             raise PlanError(f"plan path is inside an ignored folder: {relative}")
-        return path
+        return self.root.joinpath(*parts)
 
     def _journal(self, plan_id: str) -> Path:
         return self.directory / f"{plan_id}.journal"
@@ -517,10 +539,6 @@ def require_real_parents(root: Path, path: Path) -> None:
             raise PlanError(f"plan conflict: {parent} is no longer a real folder")
 
 
-def staging_folder(target: Path, plan_id: str) -> Path:
-    return target.with_name(f".jfo-{plan_id}-{target.name}")
-
-
 def remove_owned_folder(path: Path, recorded: list[int] | None) -> bool:
     if not recorded or identity(path) != recorded or any(path.iterdir()):
         return False
@@ -537,7 +555,7 @@ def sync_directories(paths: Iterable[Path]) -> None:
 def check_undo(source: Path, destination: Path, expected: str) -> None:
     if os.path.lexists(source):
         raise PlanError(f"cannot undo; original path now exists: {source}")
-    if not regular_file(destination):
+    if regular_identity(destination) is None:
         raise PlanError(f"cannot undo; moved file is missing: {destination}")
     if fingerprint(destination) != expected:
         raise PlanError(f"cannot undo; moved file changed: {destination}")
@@ -569,11 +587,12 @@ def rename_no_replace(source: Path, target: Path) -> None:
         raise OSError(code, os.strerror(code), str(source), None, str(target))
 
 
-def regular_file(path: Path) -> bool:
+def regular_identity(path: Path) -> list[int] | None:
     try:
-        return stat.S_ISREG(path.lstat().st_mode)
+        status = path.lstat()
     except FileNotFoundError:
-        return False
+        return None
+    return [status.st_dev, status.st_ino] if stat.S_ISREG(status.st_mode) else None
 
 
 def identity(path: Path) -> list[int] | None:

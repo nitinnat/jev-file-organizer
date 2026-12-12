@@ -997,3 +997,118 @@ def test_plans_command_lists_newest_first(tmp_path: Path) -> None:
         (pending, "preview", "3"),
         (applied, "applied", "1"),
     ]
+
+
+def test_a_staging_name_collision_keeps_the_existing_folder(tmp_path: Path, monkeypatch) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    existing = tmp_path / ".jfo-01020304"
+    existing.mkdir()
+    (existing / "keep.txt").write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(os, "urandom", lambda size: bytes([1, 2, 3, 4]))
+
+    with pytest.raises(PlanError, match="rolled back"):
+        store.apply(plan_id)
+
+    assert (existing / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert not (tmp_path / "Finance").exists()
+    assert store.load(plan_id)["status"] == "preview"
+
+
+def test_an_unrecorded_staging_folder_is_kept_and_reported(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    real_mkdir = Path.mkdir
+
+    def crash_after_staging(path: Path, *args, **kwargs) -> None:
+        real_mkdir(path, *args, **kwargs)
+        if path.name.startswith(".jfo-"):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(Path, "mkdir", crash_after_staging)
+    with pytest.raises(KeyboardInterrupt):
+        store.apply(plan_id)
+    monkeypatch.undo()
+
+    [kept] = tmp_path.glob(".jfo-*")
+    assert "kept unrecognised folder" in caplog.text
+    assert store.load(plan_id)["status"] == "preview"
+    store.apply(plan_id)
+    assert kept.is_dir()
+
+
+def test_undo_syncs_the_plan_folder_before_replacing_a_journal(tmp_path: Path, monkeypatch) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    interrupt_writing(monkeypatch, "applied", OSError(errno.EIO, "sync failed"), published=True)
+    with pytest.raises(PlanError):
+        store.apply(plan_id)
+    monkeypatch.undo()
+    events = []
+    real_sync = plans.sync_directory
+
+    def sync_directory(path: Path) -> None:
+        events.append(path)
+        real_sync(path)
+
+    def journal_open(path, mode="r", *args, **kwargs):
+        if str(path).endswith(".journal") and mode == "w":
+            events.append("truncate")
+        return open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(plans, "sync_directory", sync_directory)
+    monkeypatch.setattr(plans, "open", journal_open, raising=False)
+
+    store.undo(plan_id)
+
+    assert store.directory in events[: events.index("truncate")]
+
+
+def test_undo_never_follows_a_symlinked_created_folder(tmp_path: Path) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    store.apply(plan_id)
+    (tmp_path / "Finance").rename(tmp_path / "Archive")
+    (tmp_path / "Finance").symlink_to(tmp_path / "Archive")
+
+    with pytest.raises(PlanError, match="Finance is no longer a real folder"):
+        store.undo(plan_id)
+
+    assert sorted(path.name for path in (tmp_path / "Archive").iterdir()) == [
+        "a.txt",
+        "b.txt",
+        "c.txt",
+    ]
+    assert store.load(plan_id)["status"] == "applied"
+
+
+def test_undo_of_another_plan_is_refused_while_one_is_interrupted(tmp_path: Path) -> None:
+    store = PlanStore(tmp_path)
+    applied = three_moves(tmp_path, ("a.txt",), "Old")
+    store.apply(applied)
+    interrupted = three_moves(tmp_path, ("b.txt", "c.txt"), "New")
+    killed(store, interrupted, "apply", kill_at=1)
+
+    with pytest.raises(PlanError, match=f"run jfo undo {interrupted}"):
+        store.undo(applied)
+
+    assert store.undo(interrupted) == {"id": interrupted, "rolled_back": True}
+    assert store.undo(applied)["id"] == applied
+
+
+def test_new_state_folders_are_synced_into_their_parents(tmp_path: Path, monkeypatch) -> None:
+    synced = []
+    real_sync = state.sync_directory
+
+    def sync_directory(path: Path) -> None:
+        synced.append(path)
+        real_sync(path)
+
+    monkeypatch.setattr(state, "sync_directory", sync_directory)
+    store = PlanStore(tmp_path)
+
+    preview(tmp_path)
+
+    assert {store.directory.parent, store.directory.parent.parent} <= set(synced)

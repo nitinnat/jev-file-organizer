@@ -294,15 +294,16 @@ def test_privacy_error_keeps_only_checkpointed_cache_entries(tmp_path: Path, mon
 
 
 def test_plan_staging_folders_are_never_content_or_destinations(tmp_path: Path) -> None:
-    staging = tmp_path / ".jfo-20260101-000000-abcdef-Finance"
+    staging = tmp_path / ".jfo-0123abcd"
     staging.mkdir()
     (staging / "stray.txt").write_text("x", encoding="utf-8")
-    (tmp_path / "Docs").mkdir()
+    lookalike = tmp_path / ".jfo-notes"
+    lookalike.mkdir()
     (tmp_path / "a.txt").write_text("a", encoding="utf-8")
 
     batches, folders = scan(tmp_path, include_hidden=True)
 
-    assert [batch.destinations for batch in batches] == [(tmp_path / "Docs",)]
+    assert [batch.destinations for batch in batches] == [(lookalike,)]
     assert staging not in folders
-    assert child_folders(tmp_path, include_hidden=True) == (tmp_path / "Docs",)
-    assert not creatable(tmp_path / ".jfo-20260101-000000-abcdef-Other", include_hidden=True)
+    assert child_folders(tmp_path, include_hidden=True) == (lookalike,)
+    assert not creatable(tmp_path / ".jfo-89abcdef", include_hidden=True)

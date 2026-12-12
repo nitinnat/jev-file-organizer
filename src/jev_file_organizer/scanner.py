@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from pathlib import Path
 
 from .models import FolderBatch
@@ -12,8 +13,11 @@ IGNORED_DIRECTORIES = {".git", ".jfo", ".venv", "__pycache__"}
 IGNORED_FILES = {".jfo-cache.json", ".jfo.toml"}
 
 
+STAGING_FOLDER = re.compile(r"\.jfo-[0-9a-f]{8}")
+
+
 def ignored(name: str) -> bool:
-    return name in IGNORED_DIRECTORIES or name.startswith(".jfo-")
+    return name in IGNORED_DIRECTORIES or STAGING_FOLDER.fullmatch(name) is not None
 
 
 def child_folders(parent: Path, include_hidden: bool = False) -> tuple[Path, ...]:

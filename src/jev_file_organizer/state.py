@@ -46,6 +46,7 @@ def digest(value: str | Path) -> str:
 def private_directory(path: Path) -> None:
     for directory in reversed([d for d in (path, *path.parents) if not d.exists()]):
         directory.mkdir(mode=0o700, exist_ok=True)
+        sync_directory(directory.parent)
 
 
 def write_private(path: Path, text: str, exclusive: bool = False) -> None:
