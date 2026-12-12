@@ -24,7 +24,7 @@ from .privacy import PrivacyError
 from .scanner import scan
 
 if TYPE_CHECKING:
-    from typesafe_sdk import TypeSafeAPIError
+    from typesafe_sdk import TypeSafeError
 
     from .evaluation import EvaluationAnalysis, Metrics
 
@@ -66,9 +66,7 @@ RefreshCache = Annotated[
 IncludeHidden = Annotated[
     bool, typer.Option("--include-hidden", help="Include hidden files and folders.")
 ]
-PlanPath = Annotated[
-    Path, typer.Option("--path", "-p", help="Folder the plan was created for.")
-]
+PlanPath = Annotated[Path, typer.Option("--path", "-p", help="Folder the plan was created for.")]
 Verbose = Annotated[
     bool, typer.Option("--verbose", "-v", help="Show diagnostic logs and tracebacks.")
 ]
@@ -163,7 +161,7 @@ def main(
         raise typer.Exit()
     if ctx.invoked_subcommand is not None:
         if early := [
-            param.opts[0]
+            "/".join(param.opts + param.secondary_opts)
             for param in ctx.command.params
             if ctx.get_parameter_source(param.name) == ParameterSource.COMMANDLINE
         ]:
@@ -173,6 +171,14 @@ def main(
                 ctx,
             )
         return
+    if legacy_discover is not None and (
+        ctx.get_parameter_source("discover_folders") == ParameterSource.COMMANDLINE
+    ):
+        raise click.UsageError(
+            "use either --discover/--no-discover or the legacy "
+            "--discover-folders/--existing-folders-only, not both",
+            ctx,
+        )
     configure_logging(verbose)
     run(
         path,
@@ -488,7 +494,7 @@ def evaluate_command(
     verbose: Verbose = False,
 ) -> None:
     """Measure Jev decisions against a labeled manifest without moving files."""
-    from typesafe_sdk import TypeSafeAPIError
+    from typesafe_sdk import TypeSafeError
 
     from .classifier import JevClassifier
     from .evaluation import accepted_hops, analyze, evaluate, load_manifest, write_report
@@ -518,7 +524,7 @@ def evaluate_command(
         decisions, latency = create_plan(
             root, classifier, extractor, MIN_THRESHOLD, privacy=privacy, selection=selection
         )
-    except TypeSafeAPIError as error:
+    except TypeSafeError as error:
         api_error(error, model)
     except PrivacyError as error:
         privacy_error(error)
@@ -595,7 +601,7 @@ def run(
     concurrency: int,
     requested_folders: tuple[str, ...] = (),
 ) -> None:
-    from typesafe_sdk import TypeSafeAPIError
+    from typesafe_sdk import TypeSafeError
 
     from .classifier import JevClassifier
     from .extraction import TextExtractor
@@ -627,7 +633,7 @@ def run(
             requested_folders=requested_folders,
             privacy=privacy,
         )
-    except TypeSafeAPIError as error:
+    except TypeSafeError as error:
         api_error(error, model)
     except PrivacyError as error:
         privacy_error(error)
@@ -697,7 +703,8 @@ def run(
     if not should_apply and moved:
         target = "" if root == Path.cwd() else f" --path {shlex.quote(str(root))}"
         console.print(
-            f"Run [cyan]jfo apply {plan_id}{escape(target)}[/cyan] to perform this exact plan."
+            f"Run [cyan]jfo apply {plan_id}{escape(target)}[/cyan] to perform this exact plan.",
+            soft_wrap=True,
         )
 
 
@@ -784,19 +791,22 @@ def require_api_key() -> str:
     raise typer.Exit(2)
 
 
-def api_error(error: "TypeSafeAPIError", model: str) -> None:
-    logging.getLogger(__name__).info(
-        "[JEV] request_failed status=%s request_id=%s",
-        error.status,
-        error.request_id,
-        exc_info=error,
+def api_error(error: "TypeSafeError", model: str) -> None:
+    from typesafe_sdk import (
+        TypeSafeAuthenticationError,
+        TypeSafeBadRequestError,
+        TypeSafeNotFoundError,
     )
+
+    logging.getLogger(__name__).info("[JEV] request_failed", exc_info=error)
     err_console.print(f"[red]Jev request failed:[/red] {escape(str(error))}")
-    if error.status == 401:
+    if isinstance(error, TypeSafeAuthenticationError):
         err_console.print(
             "Check your key with [cyan]jfo configure[/cyan] or [cyan]TYPESAFE_API_KEY[/cyan]."
         )
-    elif model in str(error):
+    elif isinstance(error, TypeSafeBadRequestError | TypeSafeNotFoundError) and model in str(
+        error.body
+    ):
         err_console.print(f"Check the model passed to [cyan]--model[/cyan]: {escape(model)}")
     raise typer.Exit(1)
 

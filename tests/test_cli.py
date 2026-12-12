@@ -1,5 +1,6 @@
 import inspect
 import json
+import shlex
 import subprocess
 import sys
 from importlib.metadata import version
@@ -11,7 +12,13 @@ import pytest
 from click.testing import _NamedTextIOWrapper
 from typer.main import get_command
 from typer.testing import CliRunner
-from typesafe_sdk import TypeSafeAuthenticationError, TypeSafeBadRequestError
+from typesafe_sdk import (
+    TypeSafeAPIConnectionError,
+    TypeSafeAPITimeoutError,
+    TypeSafeAuthenticationError,
+    TypeSafeBadRequestError,
+    TypeSafeRateLimitError,
+)
 
 import jev_file_organizer.classifier as classifier_module
 import jev_file_organizer.cli as cli
@@ -115,6 +122,13 @@ def test_discovery_can_be_disabled_with_new_and_legacy_flags(
     assert captured["discover_folders"] is expected
 
 
+def test_legacy_and_new_discovery_flags_cannot_be_mixed() -> None:
+    result = runner.invoke(app, ["--existing-folders-only", "--discover"])
+
+    assert result.exit_code == 2
+    assert "not both" in normalized(result.stderr)
+
+
 def test_root_help_fits_80_columns_and_documents_every_option() -> None:
     result = runner.invoke(app, ["--help"], env={"COLUMNS": "80"})
     output = click.unstyle(result.output)
@@ -136,9 +150,13 @@ def test_root_help_fits_80_columns_and_documents_every_option() -> None:
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        (["--path", ".", "undo"], "--path cannot come before 'undo'"),
+        (["--path", ".", "undo"], "--path/-p cannot come before 'undo'"),
         (["--apply", "apply", "plan"], "--apply cannot come before 'apply'"),
-        (["-v", "doctor"], "--verbose cannot come before 'doctor'"),
+        (["--concurrency", "2", "undo"], "--concurrency cannot come before 'undo'"),
+        (
+            ["-v", "--no-cache", "doctor"],
+            "--cache/--no-cache, --verbose/-v cannot come before 'doctor'",
+        ),
     ],
 )
 def test_root_options_before_a_subcommand_are_rejected(arguments: list[str], message: str) -> None:
@@ -406,6 +424,27 @@ class FailingClassifier:
             ["--model", "nope-9"],
             ["400 Unknown model: nope-9", "--model: nope-9"],
         ),
+        (
+            TypeSafeBadRequestError(
+                400,
+                {"error": "bad"},
+                httpx2.Headers(),
+                endpoint="POST https://api.example/v1/models/jev-latest/run",
+            ),
+            [],
+            ["400 bad"],
+        ),
+        (
+            TypeSafeRateLimitError(429, {"error": "Slow down on nope-9"}, httpx2.Headers()),
+            ["--model", "nope-9"],
+            ["429 Slow down on nope-9"],
+        ),
+        (
+            TypeSafeAPIConnectionError("Connection error: [Errno 111] Connection refused"),
+            [],
+            ["Connection error: [Errno 111] Connection refused"],
+        ),
+        (TypeSafeAPITimeoutError(10.0), [], ["Request timed out (timeout=10.0)."]),
     ],
 )
 def test_api_errors_print_the_server_reason_on_stderr(
@@ -420,19 +459,24 @@ def test_api_errors_print_the_server_reason_on_stderr(
     assert quiet.exit_code == verbose.exit_code == 1
     assert len(click.unstyle(quiet.stderr).strip().splitlines()) <= 3
     assert all(text in normalized(quiet.stderr) for text in expected)
+    assert ("--model:" in normalized(quiet.stderr)) is any("--model:" in text for text in expected)
+    assert ("jfo configure" in quiet.stderr) is isinstance(error, TypeSafeAuthenticationError)
     assert "Traceback" not in quiet.output
     assert expected[0] not in normalized(quiet.stdout)
     assert "Traceback" in verbose.stderr
 
 
-def test_preview_hint_names_the_organized_path(labeled_folder) -> None:
-    root = labeled_folder[0]
+def test_preview_hint_names_the_organized_path_on_one_line(labeled_folder) -> None:
+    root = labeled_folder[0].rename(labeled_folder[0].with_name("my sample"))
 
-    result = runner.invoke(app, ["--path", str(root)])
+    result = runner.invoke(app, ["--path", str(root)], env={"COLUMNS": "80"})
     plan_id = normalized(result.stdout).split("Plan ID: ")[1].split()[0]
 
     assert result.exit_code == 0
-    assert f"jfo apply {plan_id} --path {root}" in normalized(result.stdout)
+    assert any(
+        f"jfo apply {plan_id} --path {shlex.quote(str(root))}" in line
+        for line in click.unstyle(result.stdout).splitlines()
+    )
 
 
 @pytest.mark.parametrize(
@@ -448,7 +492,7 @@ def test_apply_confirms_only_on_a_terminal(
     labeled_folder, monkeypatch, tty: bool, arguments: list[str], answer: str, moved: bool
 ) -> None:
     root = labeled_folder[0]
-    monkeypatch.setattr(_NamedTextIOWrapper, "isatty", lambda self: tty, raising=False)
+    monkeypatch.setattr(_NamedTextIOWrapper, "isatty", lambda self: tty)
 
     result = runner.invoke(app, ["--path", str(root), "--apply", *arguments], input=answer)
 
