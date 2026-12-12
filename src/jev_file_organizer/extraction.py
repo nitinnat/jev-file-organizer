@@ -17,6 +17,7 @@ PAGE_MARKER = re.compile(r"(?=<!--\s*(?:Page|Slide)(?:Break| number)?\s*:?\s*\d*
 class TextExtractor:
     def __init__(
         self,
+        root: Path,
         max_chars: int = 12_000,
         max_pages: int = 5,
         cache_enabled: bool = True,
@@ -28,6 +29,7 @@ class TextExtractor:
         self._max_pages = max_pages
         self._privacy = privacy or PrivacyPolicy()
         self.cache = ExtractionCache(
+            root,
             enabled=cache_enabled,
             refresh=refresh_cache,
             max_pages=max_pages,

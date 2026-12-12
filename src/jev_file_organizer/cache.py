@@ -1,29 +1,26 @@
 import json
-import os
+import shutil
 from pathlib import Path
-from typing import TypedDict
 
 from .models import FileEvidence
+from .state import cache_directory, cache_home, digest, write_private
 
 # claim: 2026-09-20-lightweight-local-metadata
-CACHE_NAME = ".jfo-cache.json"
 CACHE_VERSION = 2
-
-
-class CacheDocument(TypedDict):
-    version: int
-    entries: dict[str, object]
 
 
 class ExtractionCache:
     def __init__(
         self,
+        root: Path,
         enabled: bool = True,
         refresh: bool = False,
         max_pages: int = 5,
         max_chars: int = 12_000,
         policy_key: str = "",
     ) -> None:
+        self.root = root
+        self.directory = cache_directory(root)
         self.enabled = enabled
         self.refresh = refresh
         self.max_pages = max_pages
@@ -33,14 +30,15 @@ class ExtractionCache:
         self.misses = 0
         self.classification_hits = 0
         self.classification_misses = 0
-        self._documents: dict[Path, CacheDocument] = {}
+        self._stored: dict[Path, dict[str, object]] = {}
+        self._entries: dict[Path, dict[str, object]] = {}
         self._changed: set[Path] = set()
 
     def get(self, path: Path) -> FileEvidence | None:
         if not self.enabled or self.refresh:
             self.misses += 1
             return None
-        entry = self._entries(path.parent).get(path.name)
+        entry = self._stored_entries(path.parent).get(path.name)
         if (
             not isinstance(entry, dict)
             or entry.get("fingerprint") != self.fingerprint(path)
@@ -50,6 +48,7 @@ class ExtractionCache:
             self.misses += 1
             return None
         self.hits += 1
+        self._keep(path, entry)
         return FileEvidence(
             path=path,
             content=entry["content"],
@@ -59,18 +58,20 @@ class ExtractionCache:
     def put(self, evidence: FileEvidence) -> None:
         if not self.enabled:
             return
-        self._entries(evidence.path.parent)[evidence.path.name] = {
-            "fingerprint": self.fingerprint(evidence.path),
-            "content": evidence.content,
-            "extraction": evidence.extraction.removeprefix("cache:"),
-        }
-        self._changed.add(evidence.path.parent)
+        self._keep(
+            evidence.path,
+            {
+                "fingerprint": self.fingerprint(evidence.path),
+                "content": evidence.content,
+                "extraction": evidence.extraction.removeprefix("cache:"),
+            },
+        )
 
     def get_classification(self, path: Path, key: str) -> dict[str, object] | None:
         if not self.enabled or self.refresh:
             self.classification_misses += 1
             return None
-        entry = self._entries(path.parent).get(path.name)
+        entry = self._entries.get(path.parent, {}).get(path.name)
         if (
             not isinstance(entry, dict)
             or entry.get("fingerprint") != self.fingerprint(path)
@@ -93,7 +94,7 @@ class ExtractionCache:
     ) -> None:
         if not self.enabled:
             return
-        entry = self._entries(path.parent).get(path.name)
+        entry = self._entries.get(path.parent, {}).get(path.name)
         if not isinstance(entry, dict) or entry.get("fingerprint") != self.fingerprint(path):
             return
         classifications = entry.setdefault("classifications", {})
@@ -105,18 +106,24 @@ class ExtractionCache:
 
     def flush(self) -> None:
         for folder in self._changed:
-            document = self._documents[folder]
-            entries = document["entries"]
-            document["entries"] = {
-                name: entry for name, entry in entries.items() if (folder / name).is_file()
-            }
-            path = folder / CACHE_NAME
-            temporary = folder / f"{CACHE_NAME}.tmp"
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump(document, stream, ensure_ascii=False, separators=(",", ":"))
-            temporary.replace(path)
+            write_private(
+                self._path(folder),
+                json.dumps(
+                    {"version": CACHE_VERSION, "entries": self._entries[folder]},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+            )
         self._changed.clear()
+
+    def reconcile(self) -> None:
+        if not self.enabled:
+            return
+        self.flush()
+        used = {self._path(folder) for folder in self._entries}
+        for path in self.directory.glob("*.json"):
+            if path not in used:
+                path.unlink()
 
     def fingerprint(self, path: Path) -> str:
         stat = path.stat()
@@ -126,9 +133,16 @@ class ExtractionCache:
             f":{self.policy_key}"
         )
 
-    def _entries(self, folder: Path) -> dict[str, object]:
-        if folder not in self._documents:
-            path = folder / CACHE_NAME
+    def _keep(self, path: Path, entry: dict[str, object]) -> None:
+        self._entries.setdefault(path.parent, {})[path.name] = entry
+        self._changed.add(path.parent)
+
+    def _path(self, folder: Path) -> Path:
+        return self.directory / f"{digest(folder.relative_to(self.root).as_posix())}.json"
+
+    def _stored_entries(self, folder: Path) -> dict[str, object]:
+        if folder not in self._stored:
+            path = self._path(folder)
             if path.exists():
                 try:
                     document = json.loads(path.read_text(encoding="utf-8"))
@@ -136,18 +150,14 @@ class ExtractionCache:
                     document = None
             else:
                 document = None
-            if (
-                not isinstance(document, dict)
-                or document.get("version") != CACHE_VERSION
-                or not isinstance(document.get("entries"), dict)
-            ):
-                self._documents[folder] = {"version": CACHE_VERSION, "entries": {}}
-            else:
-                self._documents[folder] = {
-                    "version": CACHE_VERSION,
-                    "entries": document["entries"],
-                }
-        return self._documents[folder]["entries"]
+            self._stored[folder] = (
+                document["entries"]
+                if isinstance(document, dict)
+                and document.get("version") == CACHE_VERSION
+                and isinstance(document.get("entries"), dict)
+                else {}
+            )
+        return self._stored[folder]
 
 
 def inspect_caches(root: Path) -> tuple[int, int, int, int]:
@@ -176,10 +186,11 @@ def clear_caches(root: Path) -> int:
     return len(paths)
 
 
+def clear_all_caches() -> Path:
+    if (home := cache_home()).exists():
+        shutil.rmtree(home)
+    return home
+
+
 def cache_paths(root: Path) -> list[Path]:
-    ignored = {".git", ".jfo", ".venv", "__pycache__"}
-    return [
-        path
-        for path in root.rglob(CACHE_NAME)
-        if not ignored.intersection(path.relative_to(root).parts)
-    ]
+    return list(cache_directory(root).glob("*.json"))

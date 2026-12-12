@@ -57,7 +57,7 @@ def test_generated_sample_extraction_traversal_and_evaluation(
         (tmp_path / "sample-manifest.json").read_text(encoding="utf-8")
     )["expected"]
 
-    decisions, latency = create_plan(root, LabeledSampleClassifier(), TextExtractor(), 0.7)
+    decisions, latency = create_plan(root, LabeledSampleClassifier(), TextExtractor(root), 0.7)
     metrics = evaluate(root, decisions, expected, latency)
 
     assert len(decisions) == 7

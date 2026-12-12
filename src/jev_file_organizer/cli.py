@@ -203,7 +203,9 @@ def candidates(
 
     root = validated_root(path)
     privacy = privacy_policy(root)
-    extractor = TextExtractor(max_chars, max_pages, refresh_cache=refresh_cache, privacy=privacy)
+    extractor = TextExtractor(
+        root, max_chars, max_pages, refresh_cache=refresh_cache, privacy=privacy
+    )
     rows = []
     try:
         for batch in scan(
@@ -225,6 +227,7 @@ def candidates(
                 )
             )
             extractor.flush()
+        extractor.cache.reconcile()
     finally:
         extractor.flush()
 
@@ -251,7 +254,7 @@ def payloads(
 
     root = validated_root(path)
     privacy = privacy_policy(root)
-    extractor = TextExtractor(max_chars, max_pages, privacy=privacy)
+    extractor = TextExtractor(root, max_chars, max_pages, privacy=privacy)
     outbound = []
     excluded = []
     try:
@@ -286,6 +289,7 @@ def payloads(
                         }
                     )
                 )
+        extractor.cache.reconcile()
     finally:
         extractor.flush()
     console.print_json(data={"excluded": excluded, "payloads": outbound})
@@ -309,10 +313,20 @@ def inspect_cache(
 @cache_app.command("clear")
 def clear_cache(
     path: Annotated[Path, typer.Argument(help="Folder whose caches will be removed.")] = Path("."),
+    everything: Annotated[
+        bool, typer.Option("--all", help="Remove every folder's cache, even for deleted folders.")
+    ] = False,
 ) -> None:
     """Remove regenerable JFO caches, leaving plans and user files untouched."""
-    from .cache import clear_caches
+    from .cache import clear_all_caches, clear_caches
 
+    if everything:
+        try:
+            removed_home = clear_all_caches()
+        except ValueError as error:
+            raise typer.BadParameter(str(error)) from error
+        console.print(f"[green]Removed {removed_home}.[/green]")
+        return
     removed = clear_caches(validated_root(path))
     console.print(f"[green]Removed {removed} cache file(s).[/green]")
 
@@ -326,7 +340,7 @@ def apply_saved(
     """Apply a previously previewed plan after validating every source."""
     configure_logging(verbose)
     try:
-        result = PlanStore(validated_root(path)).apply(plan_id)
+        result = plan_store(validated_root(path)).apply(plan_id)
     except PlanError as error:
         plan_error(error)
     console.print(
@@ -346,7 +360,7 @@ def undo_saved(
     """Reverse an applied plan if none of its moved files changed."""
     configure_logging(verbose)
     try:
-        result = PlanStore(validated_root(path)).undo(plan_id)
+        result = plan_store(validated_root(path)).undo(plan_id)
     except PlanError as error:
         plan_error(error)
     console.print(
@@ -405,7 +419,7 @@ def evaluate_command(
     api_key = require_api_key(root)
     classifier = JevClassifier(api_key, model, privacy)
     try:
-        extractor = TextExtractor(max_chars, max_pages, privacy=privacy)
+        extractor = TextExtractor(root, max_chars, max_pages, privacy=privacy)
         decisions, latency = create_plan(
             root, classifier, extractor, MIN_THRESHOLD, privacy=privacy, selection=selection
         )
@@ -497,6 +511,7 @@ def run(
     classifier = JevClassifier(api_key, model, privacy)
     try:
         extractor = TextExtractor(
+            root,
             max_chars,
             max_pages,
             cache_enabled=cache,
@@ -525,7 +540,7 @@ def run(
         console.print(
             f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"
         )
-    store = PlanStore(root)
+    store = plan_store(root)
     plan_id = store.create(
         result.decisions,
         result.proposed_folders,
@@ -575,7 +590,23 @@ def validated_root(path: Path) -> Path:
     root = path.expanduser().resolve()
     if not root.is_dir():
         raise typer.BadParameter(f"not a directory: {root}")
+    from .state import cache_directory, plan_directory
+
+    try:
+        cache_directory(root), plan_directory(root)
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
     return root
+
+
+def plan_store(root: Path) -> PlanStore:
+    if (root / ".jfo").exists():
+        console.print(
+            "[yellow]Legacy in-tree plans in .jfo/ are not read; review and reverse those "
+            "moves manually or restore from a trusted backup, then delete .jfo/ and any "
+            ".jfo-cache.json files.[/yellow]"
+        )
+    return PlanStore(root)
 
 
 def privacy_policy(root: Path):

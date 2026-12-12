@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from .models import FolderBatch
+from .state import state_directories
 
 logger = logging.getLogger(__name__)
 
@@ -14,12 +15,14 @@ IGNORED_FILES = {".jfo-cache.json", ".jfo.toml"}
 def child_folders(parent: Path, include_hidden: bool = False) -> tuple[Path, ...]:
     if not parent.is_dir():
         return ()
+    excluded = state_directories()
     return tuple(
         path
         for path in sorted(parent.iterdir())
         if path.is_dir()
         and not path.is_symlink()
         and path.name not in IGNORED_DIRECTORIES
+        and path.resolve() not in excluded
         and (include_hidden or not path.name.startswith("."))
     )
 
@@ -31,6 +34,7 @@ def scan(
 ) -> list[FolderBatch]:
     logger.info("[SCAN] start root=%s include_hidden=%s", root, include_hidden)
     batches: list[FolderBatch] = []
+    excluded = state_directories()
 
     for parent, directory_names, file_names in os.walk(root, followlinks=False):
         parent_path = Path(parent)
@@ -40,6 +44,7 @@ def scan(
             if name not in IGNORED_DIRECTORIES
             and (include_hidden or not name.startswith("."))
             and not (parent_path / name).is_symlink()
+            and (parent_path / name).resolve() not in excluded
         )
         destinations = tuple(parent_path / name for name in directory_names)
         files = tuple(

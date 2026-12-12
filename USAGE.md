@@ -97,7 +97,7 @@ Undo the latest applied plan:
 jfo undo
 ```
 
-Undo restores the moved files and removes folders that JFO created if they are empty. It refuses to overwrite an occupied original path or restore a file that changed after it was moved.
+Undo restores the moved files and removes folders that JFO created if they are empty. It refuses to overwrite an occupied original path or restore a file that changed after it was moved. Plans are keyed by the organized folder's absolute path, so run `jfo undo` from the folder's original location; after moving or renaming the folder, JFO reports no applied plans.
 
 For a one-command preview and apply:
 
@@ -183,7 +183,7 @@ Run `jfo --help` for the installed version's complete option list.
 
 JFO uses Microsoft MarkItDown for every supported format. If a format is unsupported or conversion fails, it classifies from the filename only. Retained evidence is bounded by `--max-pages` and `--max-chars`.
 
-MarkItDown may still process an entire document before JFO truncates the retained result. JFO stores reusable evidence in `.jfo-cache.json`, keyed by filename, size, modification time, extraction settings, and cache version. Use `--refresh-cache` after changing extraction behavior or when you want to force conversion again.
+MarkItDown may still process an entire document before JFO truncates the retained result. JFO stores reusable evidence in your user cache directory (`~/.cache/jfo/cache` on Linux, `~/Library/Caches/jfo/cache` on macOS), never inside the organized folder, keyed by filename, size, modification time, extraction settings, and cache version. Use `--refresh-cache` after changing extraction behavior or when you want to force conversion again.
 
 Jev receives filenames, bounded evidence, local word counts, candidate names and sources, and applicable rules or context. `.env`, private keys, and certificate bundles are excluded by default. Add root-level project rules when needed:
 
@@ -195,7 +195,9 @@ redact = ["(?i)account-[0-9]+"]
 
 `exclude` values are path globs relative to the organized root. `redact` values are regular expressions replaced with `[REDACTED]` before evidence enters the cache and again before a Jev request. Invalid regular expressions stop the run with an error.
 
-Use `jfo payloads .` to inspect the redacted payload evidence without contacting Jev. Add `--include-hidden` to audit hidden inputs too. Use `jfo cache inspect .` for cache counts and size, or `jfo cache clear .` to remove regenerable extraction and classification caches. Plans under `.jfo/plans/` are left untouched.
+Use `jfo payloads .` to inspect the redacted payload evidence without contacting Jev. Add `--include-hidden` to audit hidden inputs too. Use `jfo cache inspect .` for cache counts and size, or `jfo cache clear .` to remove that folder's regenerable extraction and classification caches. Plans, stored in your user state directory (`~/.local/state/jfo/plans` on Linux, `~/Library/Application Support/jfo/plans` on macOS), are left untouched. Earlier versions kept `.jfo-cache.json` files and `.jfo/plans/` inside the organized folder. JFO no longer reads or deletes them: review and reverse those moves manually or restore from a trusted backup, then delete `.jfo/` and any `.jfo-cache.json` files yourself.
+
+Caches hold redacted extracted text and outlive the folders they describe. Each successful scan drops cache entries for files it no longer reads, such as newly excluded ones. `jfo cache clear PATH` needs the folder to still exist; to remove every cache, including those of deleted or moved folders, run `jfo cache clear --all` or delete the cache directory (`~/.cache/jfo/cache` on Linux, `~/Library/Caches/jfo/cache` on macOS).
 
 ## Measure organizer performance
 
@@ -236,6 +238,7 @@ jfo -f "Finance, Travel"         Preview using supplied root destinations
 jfo candidates                   Explain local candidate generation
 jfo apply <plan-id>              Apply a saved and validated plan
 jfo undo                         Undo the latest applied plan
+jfo cache clear --all            Remove every JFO cache
 jfo configure                    Save a TypeSafe API key privately
 jfo doctor                       Check credentials and runtime dependencies
 jfo init --recursive             Create optional config templates

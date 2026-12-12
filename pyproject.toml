@@ -1,6 +1,6 @@
 [project]
 name = "jev-file-organizer"
-version = "0.2.0"
+version = "0.3.0"
 description = "Preview-first recursive file organization powered by Jev"
 authors = [{ name = "Jev File Organizer contributors" }]
 readme = "README.md"

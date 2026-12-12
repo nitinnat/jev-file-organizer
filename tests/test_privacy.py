@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from typer.testing import CliRunner
 
+from jev_file_organizer.cache import cache_paths
 from jev_file_organizer.classifier import JevClassifier
 from jev_file_organizer.cli import app
 from jev_file_organizer.extraction import TextExtractor
@@ -26,12 +27,12 @@ def test_policy_excludes_credentials_and_configured_paths(tmp_path: Path) -> Non
 def test_redaction_happens_before_cache_write(tmp_path: Path) -> None:
     source = tmp_path / "notes.txt"
     source.write_text("token=secret-123", encoding="utf-8")
-    extractor = TextExtractor(privacy=PrivacyPolicy(redact_patterns=(r"secret-\d+",)))
+    extractor = TextExtractor(tmp_path, privacy=PrivacyPolicy(redact_patterns=(r"secret-\d+",)))
 
     assert extractor.extract(source).content == "token=[REDACTED]"
     extractor.flush()
 
-    raw_cache = (tmp_path / ".jfo-cache.json").read_text(encoding="utf-8")
+    raw_cache = cache_paths(tmp_path)[0].read_text(encoding="utf-8")
     assert "secret-123" not in raw_cache
     assert "[REDACTED]" in raw_cache
 
@@ -86,4 +87,4 @@ def test_payload_preview_and_cache_commands(tmp_path: Path) -> None:
 
     cleared = runner.invoke(app, ["cache", "clear", str(tmp_path)])
     assert cleared.exit_code == 0
-    assert not (tmp_path / ".jfo-cache.json").exists()
+    assert cache_paths(tmp_path) == []

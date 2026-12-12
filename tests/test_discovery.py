@@ -127,7 +127,7 @@ def test_discovery_requires_validation_and_file_support(tmp_path: Path) -> None:
     result = create_intelligent_plan(
         tmp_path,
         DiscoveryClassifier(),
-        TextExtractor(cache_enabled=False),
+        TextExtractor(tmp_path, cache_enabled=False),
         threshold=0.7,
         discover_folders=True,
         min_folder_files=2,
@@ -182,7 +182,7 @@ def test_requested_folders_are_the_root_destination_allowlist(tmp_path: Path) ->
     result = create_intelligent_plan(
         tmp_path,
         RequestedFolderClassifier(),
-        TextExtractor(cache_enabled=False),
+        TextExtractor(tmp_path, cache_enabled=False),
         threshold=0.7,
         discover_folders=True,
         requested_folders=("Finance", "Travel"),
@@ -200,7 +200,7 @@ def test_requested_folders_respect_existing_folders_only(tmp_path: Path) -> None
     result = create_intelligent_plan(
         tmp_path,
         RequestedFolderClassifier(),
-        TextExtractor(cache_enabled=False),
+        TextExtractor(tmp_path, cache_enabled=False),
         threshold=0.7,
         discover_folders=False,
         requested_folders=("Finance",),
