@@ -197,7 +197,7 @@ redact = ["(?i)customer-[0-9]+", "[A-Za-z0-9._%+-]+@example\\.com"]
 
 Run `jfo payloads . --include-hidden` to inspect the redacted evidence and context that may be sent to Jev; this command makes no Jev request. `jfo cache inspect .` summarizes local caches without displaying their contents, and `jfo cache clear .` removes only regenerable cache files.
 
-Redaction happens before extracted evidence is written to `.jfo-cache.json` and again at the final Jev request boundary. Plans live under `.jfo/plans/`; they contain filenames and routing metadata but not extracted document text. Both caches and plans are ignored by the supplied `.gitignore`.
+Redaction happens before extracted evidence enters the cache and again at the final Jev request boundary. JFO never writes inside the folder it organizes: caches live in your user cache directory (`~/.cache/jfo` on Linux, `~/Library/Caches/jfo` on macOS) and plans in your user state directory (`~/.local/state/jfo/plans` on Linux, `~/Library/Application Support/jfo/plans` on macOS). Plans contain filenames and routing metadata but not extracted document text. Earlier versions kept `.jfo-cache.json` files and `.jfo/plans/` inside the organized folder; JFO no longer reads them, so undo old plans with jfo 0.2.x or delete them.
 
 ## Extraction behavior
 

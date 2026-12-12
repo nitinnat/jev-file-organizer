@@ -1,16 +1,14 @@
 import json
 import logging
-import os
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from .models import Decision, DecisionStatus, ProposedFolder
+from .state import plan_directory, write_private
 
 logger = logging.getLogger(__name__)
-
-PLAN_DIRECTORY = Path(".jfo/plans")
 
 
 class PlanError(RuntimeError):
@@ -20,7 +18,7 @@ class PlanError(RuntimeError):
 class PlanStore:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
-        self.directory = self.root / PLAN_DIRECTORY
+        self.directory = plan_directory(self.root)
 
     def create(
         self,
@@ -203,13 +201,9 @@ class PlanStore:
         return path
 
     def _write(self, document: dict[str, object]) -> None:
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = self.directory / f"{document['id']}.json"
-        temporary = path.with_suffix(".tmp")
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(document, stream, indent=2)
-        temporary.replace(path)
+        write_private(
+            self.directory / f"{document['id']}.json", json.dumps(document, indent=2)
+        )
 
     def _prune(self, keep: int = 20) -> None:
         paths = sorted(

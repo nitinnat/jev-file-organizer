@@ -299,7 +299,6 @@ def classify_with_cache(
         ],
         "context": guidance.context,
         "rules": guidance.rules,
-        "threshold": threshold,
     }
     policy_key = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()

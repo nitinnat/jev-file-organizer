@@ -248,7 +248,7 @@ def test_evaluate_report_decision_matches_a_real_run_at_threshold(
         app, ["evaluate", str(root), "-m", str(manifest), "-t", "0.8", "--report", str(report)]
     )
     reported = json.loads(report.read_text(encoding="utf-8"))["decisions"][0]
-    real = create_plan(root, classifier, TextExtractor(cache_enabled=False), 0.8)[0][0]
+    real = create_plan(root, classifier, TextExtractor(root, cache_enabled=False), 0.8)[0][0]
     assert (reported["request_id"], reported["probabilities"]) == (
         real.request_id,
         real.probabilities,
@@ -282,3 +282,12 @@ def test_evaluate_classifies_only_the_validated_files(labeled_folder, monkeypatc
 
     assert result.exit_code == 0
     assert set(classifier.seen) == {"invoice.txt"}
+
+
+def test_undo_reports_legacy_in_tree_plans(tmp_path: Path) -> None:
+    (tmp_path / ".jfo" / "plans").mkdir(parents=True)
+
+    result = runner.invoke(app, ["undo", "--path", str(tmp_path)])
+
+    assert "Legacy in-tree plans are no longer read" in result.stdout
+    assert "no applied plans found" in result.stdout

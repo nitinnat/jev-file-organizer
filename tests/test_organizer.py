@@ -47,7 +47,7 @@ def test_recursive_plan_uses_immediate_child_folders(tmp_path: Path) -> None:
     (tmp_path / "Work" / "report.txt").write_text("Reports metrics", encoding="utf-8")
     (tmp_path / "unmatched.txt").write_text("No useful category", encoding="utf-8")
 
-    decisions, _ = create_plan(tmp_path, KeywordClassifier(), TextExtractor(), 0.7)
+    decisions, _ = create_plan(tmp_path, KeywordClassifier(), TextExtractor(tmp_path), 0.7)
 
     assert len(decisions) == 3
     assert sum(decision.status == DecisionStatus.MOVE for decision in decisions) == 2
@@ -62,7 +62,7 @@ def test_plan_routes_file_through_complete_existing_hierarchy(tmp_path: Path) ->
     source = tmp_path / "invoice.txt"
     source.write_text("Finance Taxes 2026", encoding="utf-8")
 
-    decisions, _ = create_plan(tmp_path, KeywordClassifier(), TextExtractor(), 0.7)
+    decisions, _ = create_plan(tmp_path, KeywordClassifier(), TextExtractor(tmp_path), 0.7)
 
     assert len(decisions) == 1
     assert decisions[0].destination == tmp_path / "Finance" / "Taxes" / "2026" / source.name
@@ -75,7 +75,7 @@ def test_hierarchical_route_stops_at_last_approved_parent(tmp_path: Path) -> Non
     source = tmp_path / "invoice.txt"
     source.write_text("Finance invoice", encoding="utf-8")
 
-    decisions, _ = create_plan(tmp_path, KeywordClassifier(), TextExtractor(), 0.7)
+    decisions, _ = create_plan(tmp_path, KeywordClassifier(), TextExtractor(tmp_path), 0.7)
 
     assert decisions[0].destination == tmp_path / "Finance" / source.name
     assert decisions[0].status == DecisionStatus.MOVE

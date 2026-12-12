@@ -203,7 +203,9 @@ def candidates(
 
     root = validated_root(path)
     privacy = privacy_policy(root)
-    extractor = TextExtractor(max_chars, max_pages, refresh_cache=refresh_cache, privacy=privacy)
+    extractor = TextExtractor(
+        root, max_chars, max_pages, refresh_cache=refresh_cache, privacy=privacy
+    )
     rows = []
     try:
         for batch in scan(
@@ -251,7 +253,7 @@ def payloads(
 
     root = validated_root(path)
     privacy = privacy_policy(root)
-    extractor = TextExtractor(max_chars, max_pages, privacy=privacy)
+    extractor = TextExtractor(root, max_chars, max_pages, privacy=privacy)
     outbound = []
     excluded = []
     try:
@@ -326,7 +328,7 @@ def apply_saved(
     """Apply a previously previewed plan after validating every source."""
     configure_logging(verbose)
     try:
-        result = PlanStore(validated_root(path)).apply(plan_id)
+        result = plan_store(validated_root(path)).apply(plan_id)
     except PlanError as error:
         plan_error(error)
     console.print(
@@ -346,7 +348,7 @@ def undo_saved(
     """Reverse an applied plan if none of its moved files changed."""
     configure_logging(verbose)
     try:
-        result = PlanStore(validated_root(path)).undo(plan_id)
+        result = plan_store(validated_root(path)).undo(plan_id)
     except PlanError as error:
         plan_error(error)
     console.print(
@@ -405,7 +407,7 @@ def evaluate_command(
     api_key = require_api_key(root)
     classifier = JevClassifier(api_key, model, privacy)
     try:
-        extractor = TextExtractor(max_chars, max_pages, privacy=privacy)
+        extractor = TextExtractor(root, max_chars, max_pages, privacy=privacy)
         decisions, latency = create_plan(
             root, classifier, extractor, MIN_THRESHOLD, privacy=privacy, selection=selection
         )
@@ -497,6 +499,7 @@ def run(
     classifier = JevClassifier(api_key, model, privacy)
     try:
         extractor = TextExtractor(
+            root,
             max_chars,
             max_pages,
             cache_enabled=cache,
@@ -525,7 +528,7 @@ def run(
         console.print(
             f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"
         )
-    store = PlanStore(root)
+    store = plan_store(root)
     plan_id = store.create(
         result.decisions,
         result.proposed_folders,
@@ -576,6 +579,15 @@ def validated_root(path: Path) -> Path:
     if not root.is_dir():
         raise typer.BadParameter(f"not a directory: {root}")
     return root
+
+
+def plan_store(root: Path) -> PlanStore:
+    if (root / ".jfo").exists():
+        console.print(
+            "[yellow]Legacy in-tree plans are no longer read; "
+            "undo them with jfo 0.2.x or delete .jfo/.[/yellow]"
+        )
+    return PlanStore(root)
 
 
 def privacy_policy(root: Path):
