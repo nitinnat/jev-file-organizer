@@ -627,6 +627,7 @@ def test_apply_prints_the_plan_once(labeled_folder) -> None:
     assert result.exit_code == 0
     assert sum(line.startswith("│ move") for line in lines) == 1
     assert "Applied 1 move and created 0 folders." in normalized(result.stdout)
+    assert "Previewed 1 file in" in normalized(result.stdout)
 
 
 @pytest.mark.parametrize(("arguments", "rows"), [([], 50), (["--all"], 56)])
@@ -729,14 +730,67 @@ def test_saved_plan_matches_the_preview_when_a_destination_fills_before_saving(
     assert (root / "invoice.txt").read_text(encoding="utf-8") == "tax invoice"
 
 
-@pytest.mark.parametrize("contents", ["[]", "null", "{}"])
-@pytest.mark.parametrize(("arguments", "exit_code"), [(["plans"], 0), (["undo"], 1)])
-def test_wrong_shape_plan_files_are_skipped(
-    tmp_path: Path, contents: str, arguments: list[str], exit_code: int
-) -> None:
-    directory = PlanStore(tmp_path).directory
+LEGACY_PLAN = {
+    "version": 1,
+    "id": "20261201-090921-00cd85",
+    "status": "applied",
+    "created_at": "2026-12-01T09:09:21.578053+00:00",
+    "root": "/elsewhere",
+    "root_id": [105, 2585378],
+    "threshold": 0.7,
+    "model": "jev-latest",
+    "folders": [
+        {
+            "path": "Finance",
+            "confidence": 0.9,
+            "supporting_files": ["a.txt"],
+            "request_id": None,
+            "rationale": "",
+        }
+    ],
+    "decisions": [
+        {
+            "source": "a.txt",
+            "destination": "Finance/a.txt",
+            "choice": "folder_0",
+            "confidence": 0.9,
+            "status": "move",
+            "extraction": "markitdown",
+            "probabilities": {},
+            "request_id": None,
+            "detail": None,
+            "fingerprint": "1:1797066561547928005",
+        }
+    ],
+    "applied_at": "2026-12-01T09:09:21.580345+00:00",
+}
+
+
+def write_plan(root: Path, document: object) -> None:
+    directory = PlanStore(root).directory
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "20261212-000000-000001.json").write_text(contents, encoding="utf-8")
+    (directory / f"{LEGACY_PLAN['id']}.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        [],
+        None,
+        {},
+        {**LEGACY_PLAN, "status": []},
+        {**LEGACY_PLAN, "created_at": 1},
+        {**LEGACY_PLAN, "applied_at": None},
+        {**LEGACY_PLAN, "decisions": None},
+        {**LEGACY_PLAN, "decisions": [{"status": "move", "source": "a.txt"}]},
+        {**LEGACY_PLAN, "folders": [{}]},
+    ],
+)
+@pytest.mark.parametrize(("arguments", "exit_code"), [(["plans"], 0), (["undo"], 1)])
+def test_malformed_plan_files_are_skipped(
+    tmp_path: Path, document: object, arguments: list[str], exit_code: int
+) -> None:
+    write_plan(tmp_path, document)
 
     result = runner.invoke(app, [*arguments, "--path", str(tmp_path)])
 
@@ -745,11 +799,25 @@ def test_wrong_shape_plan_files_are_skipped(
     assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
-@pytest.mark.parametrize(("name", "hint"), [(None, False), (".secret", True)])
+def test_plans_saved_by_the_previous_release_still_load(tmp_path: Path) -> None:
+    write_plan(tmp_path, LEGACY_PLAN)
+
+    result = runner.invoke(app, ["plans", "--path", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert f"{LEGACY_PLAN['id']} 2026-12-01" in normalized(result.stdout)
+    assert "applied 1" in normalized(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("name", "hint"),
+    [(None, False), (".secret", True), (".git/config", False), ("sub/.secret", True)],
+)
 def test_an_empty_folder_says_there_is_nothing_to_organize(
     tmp_path: Path, monkeypatch, name: str | None, hint: bool
 ) -> None:
     if name:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("hidden", encoding="utf-8")
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
     monkeypatch.setattr(classifier_module, "JevClassifier", lambda *args: FinanceTaxesClassifier())
@@ -776,30 +844,116 @@ def interrupt_after_first_move(monkeypatch) -> None:
     monkeypatch.setattr(plans, "move_no_replace", move)
 
 
-def test_interrupted_apply_rolls_back_and_says_so(labeled_folder, monkeypatch) -> None:
+def interrupt_after_transition(monkeypatch, status: str) -> None:
+    real = PlanStore._transition
+
+    def transition(self, plan_id: str, document: dict, new_status: str) -> None:
+        real(self, plan_id, document, new_status)
+        if new_status == status:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(PlanStore, "_transition", transition)
+
+
+def interrupt_validation(monkeypatch) -> None:
+    def validate(self, document: dict) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(PlanStore, "_validate_apply", validate)
+
+
+@pytest.mark.parametrize(
+    ("interrupt", "message", "moved"),
+    [
+        (interrupt_validation, "Interrupted: no moves from this plan remain.", False),
+        (interrupt_after_first_move, "Interrupted: no moves from this plan remain.", False),
+        (
+            lambda monkeypatch: interrupt_after_transition(monkeypatch, "applied"),
+            "Interrupted after the plan was applied; use jfo undo {id} --path {root} "
+            "to reverse it.",
+            True,
+        ),
+    ],
+)
+def test_interrupted_apply_reports_the_saved_state(
+    labeled_folder, monkeypatch, interrupt, message: str, moved: bool
+) -> None:
     root = labeled_folder[0]
     preview = runner.invoke(app, ["--path", str(root)])
     plan_id = normalized(preview.stdout).split("Plan ID: ")[1].split()[0]
-    interrupt_after_first_move(monkeypatch)
+    interrupt(monkeypatch)
 
     result = runner.invoke(app, ["apply", plan_id, "--path", str(root)])
 
     assert result.exit_code == 130
-    assert "Interrupted: rolled back; nothing changed." in normalized(result.stderr)
+    assert message.format(id=plan_id, root=root) in normalized(result.stderr)
     assert "PLAN_ROLLBACK" not in result.output
-    assert (root / "invoice.txt").is_file()
+    assert (root / "invoice.txt").exists() is not moved
 
 
-def test_interrupted_undo_says_how_to_finish(labeled_folder, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("interrupt", "with_id", "message"),
+    [
+        (
+            interrupt_after_first_move,
+            True,
+            "Interrupted: run jfo undo {id} --path {root} to recover.",
+        ),
+        (
+            lambda monkeypatch: interrupt_after_transition(monkeypatch, "undone"),
+            True,
+            "Interrupted: undo had completed.",
+        ),
+        (
+            lambda monkeypatch: interrupt_after_transition(monkeypatch, "undone"),
+            False,
+            "Interrupted; check jfo plans --path {root}.",
+        ),
+    ],
+)
+def test_interrupted_undo_reports_the_saved_state(
+    labeled_folder, monkeypatch, interrupt, with_id: bool, message: str
+) -> None:
     root = labeled_folder[0]
     applied = runner.invoke(app, ["--path", str(root), "--apply"])
     [plan_id] = [document["id"] for document in PlanStore(root).documents()]
-    interrupt_after_first_move(monkeypatch)
+    interrupt(monkeypatch)
 
-    result = runner.invoke(app, ["undo", "--path", str(root)])
+    result = runner.invoke(app, ["undo", *([plan_id] if with_id else []), "--path", str(root)])
     finished = runner.invoke(app, ["undo", plan_id, "--path", str(root)])
 
-    assert applied.exit_code == finished.exit_code == 0
+    assert applied.exit_code == 0
     assert result.exit_code == 130
-    assert f"Interrupted: run jfo undo {plan_id} to finish restoring." in normalized(result.stderr)
+    assert message.format(id=plan_id, root=root) in normalized(result.stderr)
     assert (root / "invoice.txt").is_file()
+    assert finished.exit_code == (0 if interrupt is interrupt_after_first_move else 1)
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_ctrl_c_at_the_apply_prompt_keeps_the_preview(
+    labeled_folder, monkeypatch, interrupted: bool
+) -> None:
+    root = labeled_folder[0]
+    monkeypatch.setattr(_NamedTextIOWrapper, "isatty", lambda self: True)
+
+    def confirm(*args, **kwargs) -> bool:
+        try:
+            raise KeyboardInterrupt if interrupted else EOFError
+        except (KeyboardInterrupt, EOFError):
+            raise click.Abort() from None
+
+    monkeypatch.setattr(cli.typer, "confirm", confirm)
+
+    result = runner.invoke(app, ["--path", str(root), "--apply"])
+    [plan_id] = [document["id"] for document in PlanStore(root).documents()]
+
+    assert (root / "invoice.txt").is_file()
+    if interrupted:
+        assert result.exit_code == 130
+        assert (
+            f"Interrupted: the plan was saved as a preview; run jfo apply {plan_id} "
+            f"--path {root} to apply it."
+        ) in normalized(result.stderr)
+    else:
+        assert result.exit_code == 1
+        assert "Aborted" in result.output

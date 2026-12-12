@@ -491,13 +491,11 @@ def undo_saved(
     configure_logging(verbose)
     store = plan_store(validated_root(path))
     try:
-        plan_id = plan_id or store.latest()
         result = store.undo(plan_id)
     except PlanError as error:
         plan_error(error)
     except KeyboardInterrupt:
-        err_console.print(f"Interrupted: run jfo undo {plan_id} to finish restoring.")
-        raise typer.Exit(130) from None
+        interrupted(store, plan_id)
     if result.get("rolled_back"):
         console.print(
             f"[green]Rolled back the interrupted apply of plan {result['id']}; "
@@ -732,7 +730,8 @@ def run(
         )
     if not result.decisions:
         hidden = not include_hidden and any(
-            child.name.startswith(".") and child.name != ".jfo.toml" for child in root.iterdir()
+            batch.files
+            for batch in scan(root, include_hidden=True, include_without_destinations=True)[0]
         )
         console.print(
             f"No files to organize in {escape(str(root))}."
@@ -747,17 +746,21 @@ def run(
         return
     plan_id = store.create(result.decisions, result.proposed_folders, threshold, model)
     console.print(f"[cyan]Plan ID:[/cyan] {plan_id}")
-    if (
-        should_apply
-        and not yes
-        and sys.stdin.isatty()
-        and sys.stdout.isatty()
-        and not typer.confirm(
-            f"Apply {plural(moved, 'move')} and create "
-            f"{plural(len(result.proposed_folders), 'folder')}?"
-        )
-    ):
-        should_apply = False
+    if should_apply and not yes and sys.stdin.isatty() and sys.stdout.isatty():
+        try:
+            should_apply = typer.confirm(
+                f"Apply {plural(moved, 'move')} and create "
+                f"{plural(len(result.proposed_folders), 'folder')}?"
+            )
+        except click.Abort as abort:
+            if not isinstance(abort.__context__, KeyboardInterrupt):
+                raise
+            err_console.print(
+                "Interrupted: the plan was saved as a preview; run "
+                f"jfo apply {plan_id}{path_option(root)} to apply it.",
+                markup=False,
+            )
+            raise typer.Exit(130) from None
     if should_apply:
         applied = apply_plan(store, plan_id)
         console.print(
@@ -780,8 +783,7 @@ def run(
             f"{plural(extractor.cache.classification_misses, 'miss', 'misses')}.[/dim]"
         )
     if not should_apply:
-        target = "" if root == Path.cwd() else f" --path {shlex.quote(str(root))}"
-        typer.echo(f"Run jfo apply {plan_id}{target} to perform this exact plan.")
+        typer.echo(f"Run jfo apply {plan_id}{path_option(root)} to perform this exact plan.")
 
 
 def apply_plan(store: PlanStore, plan_id: str) -> dict[str, object]:
@@ -790,12 +792,29 @@ def apply_plan(store: PlanStore, plan_id: str) -> dict[str, object]:
     except PlanError as error:
         plan_error(error)
     except KeyboardInterrupt:
-        err_console.print(
-            "Interrupted: rolled back; nothing changed."
-            if store.load(plan_id)["status"] == "preview"
-            else f"Interrupted: run jfo undo {plan_id} to recover."
-        )
-        raise typer.Exit(130) from None
+        interrupted(store, plan_id)
+
+
+def interrupted(store: PlanStore, plan_id: str | None) -> None:
+    try:
+        document = store.load(plan_id) if plan_id else store.interrupted()
+    except PlanError:
+        document = None
+    if document is None:
+        message = f"Interrupted; check jfo plans{path_option(store.root)}."
+    else:
+        undo = f"jfo undo {document['id']}{path_option(store.root)}"
+        message = {
+            "preview": "Interrupted: no moves from this plan remain.",
+            "applied": f"Interrupted after the plan was applied; use {undo} to reverse it.",
+            "undone": "Interrupted: undo had completed.",
+        }.get(document["status"], f"Interrupted: run {undo} to recover.")
+    err_console.print(message, markup=False)
+    raise typer.Exit(130)
+
+
+def path_option(root: Path) -> str:
+    return "" if root == Path.cwd() else f" --path {shlex.quote(str(root))}"
 
 
 def plural(count: int, singular: str, plural_form: str = "") -> str:
