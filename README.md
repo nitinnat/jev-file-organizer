@@ -16,7 +16,7 @@ It can use folders you already have or propose new ones from repeated filenames,
 - **Confidence gated.** No move can occur below `0.70`; you can raise the threshold.
 - **Reversible.** Plans are fingerprinted, validated before application, and undoable.
 - **Transparent folder discovery.** `jfo candidates` shows every candidate name and exactly where it came from—without calling Jev.
-- **Content aware.** MarkItDown extracts bounded evidence from PDFs, Office files, HTML, CSV, JSON, images, audio, archives, and other supported formats.
+- **Content aware.** MarkItDown extracts bounded evidence from PDFs, Office files, Outlook messages, HTML, CSV, JSON, archives, and other supported formats. Images and audio contribute only their filename and any local metadata.
 - **Safe fallback.** Unsupported or failed conversions use only the filename.
 - **Context aware.** Optional `.jfo.toml` files add descriptions, rules, and candidate names at any level of the tree.
 
@@ -124,7 +124,7 @@ jfo                              # Preview recursive organization
 jfo candidates                   # Explain local candidates; no Jev request
 jfo apply <plan-id>              # Apply a saved, validated plan
 jfo undo                         # Undo the latest applied plan
-jfo doctor                       # Check runtime, key, FFmpeg, and folder access
+jfo doctor                       # Check runtime, key, and folder access
 jfo init --recursive             # Add optional config templates
 jfo --existing-folders-only      # Never propose new folders
 jfo --threshold 0.85             # Demand higher placement confidence
@@ -185,7 +185,9 @@ To classify files, JFO sends Jev:
 - candidate folder names and their local source evidence;
 - applicable descriptions, context, and rules.
 
-The TypeSafe API key is stored in the operating system's user configuration directory with user-only permissions. You may instead provide `TYPESAFE_API_KEY` through the environment. Do not commit `.env` files.
+Nothing else leaves your machine. Extraction runs locally: audio is not transcribed, images are not described by a model, and no cloud conversion service is used.
+
+The TypeSafe API key is stored in the operating system's user configuration directory with user-only permissions. You may instead provide `TYPESAFE_API_KEY` through the environment. JFO never loads `.env` files, including any in the folder being organized or its parents. Do not commit `.env` files.
 
 Credential files such as `.env`, private keys, and certificate bundles are excluded by default. Add project-specific rules to the root `.jfo.toml`:
 
@@ -201,7 +203,7 @@ Redaction happens before extracted evidence enters the cache and again at the fi
 
 ## Extraction behavior
 
-MarkItDown is installed with all supported format extras. JFO retains only the configured first page-marked sections when page or slide boundaries survive conversion, and always enforces the character limit.
+MarkItDown is installed with only its local parsing extras: PDF, Word, PowerPoint, Excel, and Outlook. The audio-transcription, YouTube, and Azure extras are deliberately omitted because they send content to third-party services. JFO retains only the configured first page-marked sections when page or slide boundaries survive conversion, and always enforces the character limit.
 
 MarkItDown 0.1.7 does not expose a stop-after-N-pages conversion API, so the initial conversion may still process the complete document. The local cache prevents repeat conversion when filename, size, modification time, and extraction settings are unchanged.
 

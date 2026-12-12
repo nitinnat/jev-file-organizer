@@ -1,6 +1,5 @@
 import logging
 import os
-import shutil
 import sys
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -148,7 +147,7 @@ def doctor(
 ) -> None:
     """Check the installation, credentials, and current folder without changing files."""
     root = validated_root(path)
-    api_configured = resolve_api_key(root) is not None
+    api_configured = resolve_api_key() is not None
     checks = [
         ("JFO", version(PACKAGE_NAME), True),
         ("Python", sys.version.split()[0], (3, 12) <= sys.version_info[:2] < (3, 14)),
@@ -157,7 +156,6 @@ def doctor(
             "configured" if api_configured else "missing; run jfo configure",
             api_configured,
         ),
-        ("FFmpeg", shutil.which("ffmpeg") or "not found (audio extraction unavailable)", True),
         ("Folder", str(root), os.access(root, os.R_OK | os.W_OK)),
     ]
     table = Table(title="JFO doctor", header_style="bold cyan")
@@ -416,7 +414,7 @@ def evaluate_command(
         )
     except ValueError as error:
         raise typer.BadParameter(str(error)) from error
-    api_key = require_api_key(root)
+    api_key = require_api_key()
     classifier = JevClassifier(api_key, model, privacy)
     try:
         extractor = TextExtractor(root, max_chars, max_pages, privacy=privacy)
@@ -506,7 +504,7 @@ def run(
     validate_threshold(threshold)
     if collision not in {"skip", "rename"}:
         raise typer.BadParameter("collision must be 'skip' or 'rename'")
-    api_key = require_api_key(root)
+    api_key = require_api_key()
     privacy = privacy_policy(root)
     classifier = JevClassifier(api_key, model, privacy)
     try:
@@ -652,12 +650,12 @@ def parse_thresholds(value: str, selected: float) -> tuple[float, ...]:
     return tuple(sorted(thresholds))
 
 
-def require_api_key(root: Path) -> str:
-    if api_key := resolve_api_key(root):
+def require_api_key() -> str:
+    if api_key := resolve_api_key():
         return api_key
     console.print(
-        "[red]No TypeSafe API key found.[/red] Run [cyan]jfo configure[/cyan], set "
-        "[cyan]TYPESAFE_API_KEY[/cyan], or add it to [cyan].env[/cyan]."
+        "[red]No TypeSafe API key found.[/red] Run [cyan]jfo configure[/cyan] or set "
+        "[cyan]TYPESAFE_API_KEY[/cyan]."
     )
     raise typer.Exit(2)
 

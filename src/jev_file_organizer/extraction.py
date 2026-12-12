@@ -1,12 +1,18 @@
 import logging
+import os
 import re
 from pathlib import Path
-
-from markitdown import MarkItDown, UnsupportedFormatException
 
 from .cache import ExtractionCache
 from .models import FileEvidence
 from .privacy import PrivacyPolicy
+
+# magika, imported by markitdown, calls load_dotenv() at import time; discard what it loads.
+_environ = os.environ.copy()
+from markitdown import MarkItDown, UnsupportedFormatException  # noqa: E402
+
+os.environ.clear()
+os.environ.update(_environ)
 
 logger = logging.getLogger(__name__)
 

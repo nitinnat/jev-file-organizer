@@ -1,3 +1,6 @@
+import importlib.util
+import socket
+import wave
 from pathlib import Path
 
 from jev_file_organizer.extraction import TextExtractor
@@ -33,3 +36,26 @@ def test_falls_back_when_markitdown_converter_crashes(tmp_path: Path) -> None:
 
     assert evidence.content == "unicode.json"
     assert evidence.extraction == "filename_conversion_error"
+
+
+def test_audio_extraction_makes_no_network_request(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "tone.wav"
+    with wave.open(str(path), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(8000)
+        stream.writeframes(b"\x00\x00" * 8000)
+    attempts = []
+
+    def refuse(*args, **kwargs):
+        attempts.append(args)
+        raise OSError("network disabled")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+
+    evidence = TextExtractor(cache_enabled=False).extract(path)
+
+    assert importlib.util.find_spec("speech_recognition") is None
+    assert attempts == []
+    assert evidence.extraction == "markitdown"

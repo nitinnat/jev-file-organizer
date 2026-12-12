@@ -23,7 +23,7 @@ jfo configure
 jfo doctor
 ```
 
-You can provide `TYPESAFE_API_KEY` through the environment instead. Do not commit API keys or `.env` files.
+You can provide `TYPESAFE_API_KEY` through the environment instead. JFO never loads `.env` files, including any in the folder it organizes or its parents. Do not commit API keys or `.env` files.
 
 ## Choose how folders are selected
 
@@ -185,7 +185,7 @@ JFO uses Microsoft MarkItDown for every supported format. If a format is unsuppo
 
 MarkItDown may still process an entire document before JFO truncates the retained result. JFO stores reusable evidence in your user cache directory (`~/.cache/jfo/cache` on Linux, `~/Library/Caches/jfo/cache` on macOS), never inside the organized folder, keyed by filename, size, modification time, extraction settings, and cache version. Use `--refresh-cache` after changing extraction behavior or when you want to force conversion again.
 
-Jev receives filenames, bounded evidence, local word counts, candidate names and sources, and applicable rules or context. `.env`, private keys, and certificate bundles are excluded by default. Add root-level project rules when needed:
+Jev receives filenames, bounded evidence, local word counts, candidate names and sources, and applicable rules or context. Nothing else leaves the machine, and audio is not transcribed. `.env`, private keys, and certificate bundles are excluded by default. Add root-level project rules when needed:
 
 ```toml
 [privacy]
@@ -228,7 +228,6 @@ jfo doctor
 - **Stale extracted evidence:** run with `--refresh-cache`.
 - **Destination already exists:** choose `--collision rename`, or resolve the conflicting file yourself and preview again.
 - **Apply is refused:** the folder changed after preview. Generate a fresh plan and review it.
-- **Audio conversion fails:** install FFmpeg and rerun `jfo doctor`.
 
 ## Command reference
 
