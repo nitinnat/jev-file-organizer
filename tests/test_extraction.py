@@ -6,7 +6,9 @@ import wave
 import zipfile
 from pathlib import Path
 
+from jev_file_organizer import extraction
 from jev_file_organizer.extraction import TextExtractor, limit_pages
+from jev_file_organizer.privacy import PrivacyPolicy
 
 
 def test_extracts_supported_text_and_falls_back_for_unsupported(tmp_path: Path) -> None:
@@ -39,6 +41,39 @@ def test_falls_back_when_markitdown_converter_crashes(tmp_path: Path) -> None:
 
     assert evidence.content == "unicode.json"
     assert evidence.extraction == "filename_conversion_error"
+
+
+def test_large_text_is_converted_from_a_bounded_prefix(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(extraction, "MAX_CONVERT_BYTES", 1_000)
+    path = tmp_path / "ledger.csv"
+    with path.open("wb") as stream:
+        stream.write(b"customer,note\n" + b"".join(b"acme,secret-%d\n" % row for row in range(100)))
+        stream.truncate(64 * 1024 * 1024)
+    privacy = PrivacyPolicy(redact_patterns=(r"secret-\d+",))
+    extractor = TextExtractor(tmp_path, max_chars=100, privacy=privacy)
+
+    evidence = extractor.extract(path)
+    extractor.flush()
+    cached = TextExtractor(tmp_path, max_chars=100, privacy=privacy).extract(path)
+
+    assert evidence.extraction == "markitdown"
+    assert evidence.content.startswith("| customer | note |")
+    assert "| acme | [REDACTED] |" in evidence.content
+    assert "secret-" not in evidence.content
+    assert cached.extraction == "cache:markitdown"
+    assert cached.content == evidence.content
+
+
+def test_other_large_formats_fall_back_to_filename(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(extraction, "MAX_CONVERT_BYTES", 1_000)
+    archive = tmp_path / "quarterly-reports.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("report.txt", "Quarterly revenue " * 200)
+
+    evidence = TextExtractor(tmp_path).extract(archive)
+
+    assert evidence.content == "quarterly-reports.zip"
+    assert evidence.extraction == "filename_too_large"
 
 
 NETWORK_GUARDED_EXTRACT = """

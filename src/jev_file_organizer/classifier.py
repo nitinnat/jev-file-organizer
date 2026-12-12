@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Sequence
+from itertools import zip_longest
 from pathlib import Path
 
 from typesafe_sdk import Noul, RetryPolicy, TypeSafeClient
@@ -129,10 +130,12 @@ class JevClassifier:
     ) -> list[ProposedFolder]:
         if not corpus.candidate_names:
             return []
+        samples = discovery_samples(evidence)
         logger.info(
-            "[DISCOVER] start parent=%s files=%d candidates=%d threshold=%.2f",
+            "[DISCOVER] start parent=%s files=%d samples=%d candidates=%d threshold=%.2f",
             parent,
             len(evidence),
+            len(samples),
             len(corpus.candidate_names),
             threshold,
         )
@@ -150,8 +153,7 @@ class JevClassifier:
                     for stat in corpus.words
                 ],
                 "files": [
-                    {"filename": item.path.name, "sample": item.content[:1_500]}
-                    for item in evidence
+                    {"filename": item.path.name, "sample": item.content[:1_500]} for item in samples
                 ],
                 "candidate_folders": list(corpus.candidate_names),
                 "candidate_sources": list(corpus.candidate_reasons),
@@ -200,3 +202,15 @@ class JevClassifier:
     @property
     def _policy(self) -> PrivacyPolicy:
         return getattr(self, "_privacy", PrivacyPolicy())
+
+
+MAX_DISCOVERY_SAMPLES = 200
+
+
+def discovery_samples(evidence: Sequence[FileEvidence]) -> list[FileEvidence]:
+    by_suffix: dict[str, list[FileEvidence]] = {}
+    for item in sorted(evidence, key=lambda item: item.path):
+        by_suffix.setdefault(item.path.suffix.lower(), []).append(item)
+    return [item for row in zip_longest(*by_suffix.values()) for item in row if item][
+        :MAX_DISCOVERY_SAMPLES
+    ]

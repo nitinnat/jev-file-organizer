@@ -1,3 +1,4 @@
+import io
 import logging
 import os
 import re
@@ -12,7 +13,9 @@ _dotenv_disabled = os.environ.get("PYTHON_DOTENV_DISABLED")
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 from markitdown import (  # noqa: E402
     PRIORITY_GENERIC_FILE_FORMAT,
+    DocumentConverterResult,
     MarkItDown,
+    StreamInfo,
     UnsupportedFormatException,
 )
 from markitdown.converters import (  # noqa: E402
@@ -38,6 +41,8 @@ if _dotenv_disabled is not None:
 logger = logging.getLogger(__name__)
 
 
+MAX_CONVERT_BYTES = 32 * 1024 * 1024
+TEXT_SUFFIXES = frozenset({".csv", ".tsv", ".txt", ".md", ".json", ".log", ".xml", ".html", ".htm"})
 PAGE_MARKER = re.compile(r"(?=<!-- Slide number: \d+ -->)")
 
 
@@ -65,24 +70,29 @@ class TextExtractor:
         )
 
     def extract(self, path: Path) -> FileEvidence:
-        logger.info("[EXTRACT] start path=%s size=%d", path, path.stat().st_size)
+        size = path.stat().st_size
+        logger.info("[EXTRACT] start path=%s size=%d", path, size)
         if cached := self.cache.get(path):
             logger.info("[EXTRACT] cache_hit path=%s chars=%d", path, len(cached.content))
             return cached
-        try:
-            content = self._converter.convert_local(path).markdown.strip()
-            extraction = "markitdown"
-        except UnsupportedFormatException:
+        if size > MAX_CONVERT_BYTES and path.suffix.lower() not in TEXT_SUFFIXES:
             content = path.name
-            extraction = "filename_unsupported"
-        except Exception as error:
-            logger.warning(
-                "[EXTRACT] conversion_failed path=%s error_type=%s",
-                path,
-                type(error).__name__,
-            )
-            content = path.name
-            extraction = "filename_conversion_error"
+            extraction = "filename_too_large"
+        else:
+            try:
+                content = self._convert(path, size).markdown.strip()
+                extraction = "markitdown"
+            except UnsupportedFormatException:
+                content = path.name
+                extraction = "filename_unsupported"
+            except Exception as error:
+                logger.warning(
+                    "[EXTRACT] conversion_failed path=%s error_type=%s",
+                    path,
+                    type(error).__name__,
+                )
+                content = path.name
+                extraction = "filename_conversion_error"
 
         content = self._privacy.redact(
             limit_pages(content, self._max_pages)[: self._max_chars] or path.name
@@ -96,6 +106,17 @@ class TextExtractor:
             len(content),
         )
         return evidence
+
+    def _convert(self, path: Path, size: int) -> DocumentConverterResult:
+        if size <= MAX_CONVERT_BYTES:
+            return self._converter.convert_local(path)
+        with path.open("rb") as stream:
+            head = stream.read(self._max_chars * 8)
+        logger.info("[EXTRACT] bounded_read path=%s bytes=%d", path, len(head))
+        return self._converter.convert_stream(
+            io.BytesIO(head),
+            stream_info=StreamInfo(extension=path.suffix.lower(), filename=path.name),
+        )
 
     def flush(self) -> None:
         self.cache.flush()

@@ -55,6 +55,30 @@ def test_jev_discovery_receives_word_and_document_counts(tmp_path: Path) -> None
     assert proposed[0].confidence == 0.91
 
 
+def test_jev_discovery_samples_at_most_200_files_round_robin_by_type(tmp_path: Path) -> None:
+    txts = [f"a-{index:04}.txt" for index in range(9_990)]
+    pdfs = [f"b-{index:03}.pdf" for index in range(10)]
+    evidence = [
+        FileEvidence(tmp_path / name, f"sample for {name}", "markitdown")
+        for name in reversed(txts + pdfs)
+    ]
+    corpus = DiscoveryCorpus(words=(WordStat("sample", 10_000, 10_000),), candidate_names=("Docs",))
+    states = []
+    for items in (evidence, evidence[::-1]):
+        client = FakeDiscoveryClient()
+        classifier = JevClassifier.__new__(JevClassifier)
+        classifier._client = client
+        classifier.discover(tmp_path, items, corpus, FolderGuidance(), threshold=0.7, min_files=2)
+        states.append(client.state)
+
+    expected = [name for pair in zip(txts[:10], pdfs, strict=True) for name in pair] + txts[10:190]
+    assert [item["filename"] for item in states[0]["files"]] == expected
+    assert states[0]["files"][1] == {"filename": "b-000.pdf", "sample": "sample for b-000.pdf"}
+    assert states[1] == states[0]
+    assert states[0]["file_count"] == 10_000
+    assert states[0]["word_counts"] == [{"word": "sample", "count": 10_000, "documents": 10_000}]
+
+
 class FakeClassificationClient:
     def system_one(self, state, questions):
         values = (

@@ -36,7 +36,7 @@ cd ~/Downloads
 jfo
 ```
 
-JFO proposes a small set of category names from repeated filename concepts, file-type groups, document word counts, and optional configuration. Jev must approve a proposed category, and enough files must independently qualify for it before the folder appears in the plan.
+JFO proposes a small set of category names from repeated filename concepts, file-type groups, document word counts, and optional configuration. Jev must approve a proposed category, and enough files must independently qualify for it before the folder appears in the plan. Discovery sends Jev word counts and candidate sources for every file, but text samples from at most 200 files, spread across file types.
 
 ### Supply the folder names yourself
 
@@ -183,7 +183,7 @@ Run `jfo --help` for the installed version's complete option list.
 
 JFO uses Microsoft MarkItDown for every supported format. If a format is unsupported or conversion fails, it classifies from the filename only. Retained evidence is bounded by `--max-pages` and `--max-chars`.
 
-MarkItDown may still process an entire document before JFO truncates the retained result. JFO stores reusable evidence in your user cache directory (`~/.cache/jfo/cache` on Linux, `~/Library/Caches/jfo/cache` on macOS), never inside the organized folder, keyed by filename, size, modification time, extraction settings, and cache version. Use `--refresh-cache` after changing extraction behavior or when you want to force conversion again.
+MarkItDown may still process an entire document before JFO truncates the retained result. Files over 32 MB are not converted in full: text-like files (CSV, TSV, TXT, Markdown, JSON, log, XML, HTML) are converted from their first `8 × --max-chars` bytes, and every other format is classified from its filename only (`filename_too_large`). JFO stores reusable evidence in your user cache directory (`~/.cache/jfo/cache` on Linux, `~/Library/Caches/jfo/cache` on macOS), never inside the organized folder, keyed by filename, size, modification time, extraction settings, and cache version. Use `--refresh-cache` after changing extraction behavior or when you want to force conversion again.
 
 Jev receives filenames, bounded evidence, local word counts, candidate names and sources, and applicable rules or context. Nothing else leaves the machine, and audio is not transcribed. `.env`, private keys, and certificate bundles are excluded by default. Add rules to any `.jfo.toml` when needed:
 
