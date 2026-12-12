@@ -27,6 +27,17 @@ def child_folders(parent: Path, include_hidden: bool = False) -> tuple[Path, ...
     )
 
 
+def tree_folders(root: Path, include_hidden: bool = False) -> tuple[Path, ...]:
+    return (
+        root,
+        *(
+            path
+            for child in child_folders(root, include_hidden)
+            for path in tree_folders(child, include_hidden)
+        ),
+    )
+
+
 def scan(
     root: Path,
     include_hidden: bool = False,

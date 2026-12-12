@@ -15,7 +15,7 @@ from .config import resolve_api_key, save_api_key
 from .folder_config import initialize_configs, load_guidance
 from .models import Decision, DecisionStatus, ProposedFolder
 from .plans import PlanError, PlanStore
-from .scanner import scan
+from .scanner import scan, tree_folders
 
 if TYPE_CHECKING:
     from typesafe_sdk import TypeSafeAPIError
@@ -205,6 +205,8 @@ def candidates(
         root, max_chars, max_pages, refresh_cache=refresh_cache, privacy=privacy
     )
     rows = []
+    omitted = 0
+    known_folders = tree_folders(root, include_hidden)
     try:
         for batch in scan(
             root,
@@ -215,7 +217,8 @@ def candidates(
                 extractor.extract(file) for file in batch.files if not privacy.excludes(root, file)
             ]
             guidance = load_guidance(root, batch.parent)
-            corpus = build_corpus(evidence, batch.destinations, guidance.candidate_names)
+            corpus = build_corpus(evidence, known_folders, guidance.candidate_names)
+            omitted += corpus.omitted_candidates
             rows.extend(
                 (batch.parent.relative_to(root), name, reason)
                 for name, reason in zip(
@@ -237,6 +240,8 @@ def candidates(
         table.add_row(str(parent) if str(parent) != "." else "root", name, reason)
     console.print(table)
     console.print(f"[dim]{len(rows)} candidates; no Jev request was made.[/dim]")
+    if omitted:
+        console.print(f"[yellow]{omitted} more candidates not sent (limit reached).[/yellow]")
 
 
 @app.command()
@@ -534,6 +539,11 @@ def run(
         classifier.close()
 
     render_proposed_folders(root, result.proposed_folders)
+    if result.omitted_candidates:
+        console.print(
+            f"[yellow]{result.omitted_candidates} more folder candidates not sent to Jev "
+            "(limit reached).[/yellow]"
+        )
     if result.excluded_files:
         console.print(
             f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"

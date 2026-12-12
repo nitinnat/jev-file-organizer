@@ -14,7 +14,7 @@ STOP_WORDS = {
     "page", "should", "some", "such", "than", "that", "the", "their", "then",
     "there", "these", "they", "this", "through", "to", "under", "very", "was",
     "view", "were", "which", "will", "with", "would", "your", "aarch64", "arm64",
-    "updated",
+    "updated", "copy", "dsc", "img", "pxl", "scan", "untitled",
 }
 GENERAL_CATEGORIES = {
     "Finance": {"bank", "billing", "expense", "financial", "invoice", "payment", "revenue"},
@@ -29,6 +29,8 @@ GENERAL_CATEGORIES = {
     "Gaming": {"game", "league", "player", "pokemon", "rank"},
     "Housing": {"apartment", "lease", "property", "rent", "resident", "tenant"},
     "Insurance": {"coverage", "insured", "insurance", "policy", "premium"},
+    "Recipes": {"bake", "ingredients", "recipe", "servings", "tablespoon", "teaspoon"},
+    "Career": {"career", "employment", "interview", "recruiter", "resume", "salary"},
 }
 FILETYPE_CATEGORIES = {
     "Archives": {".7z", ".rar", ".tar.gz", ".tgz", ".zip"},
@@ -56,6 +58,7 @@ class DiscoveryCorpus:
     words: tuple[WordStat, ...]
     candidate_names: tuple[str, ...]
     candidate_reasons: tuple[str, ...] = ()
+    omitted_candidates: int = 0
 
 
 def build_corpus(
@@ -91,23 +94,28 @@ def build_corpus(
         WordStat(word, count, document_counts[word])
         for word, count in counts.most_common(max_words)
     )
-    existing = {path.name.casefold() for path in existing_folders}
+    existing = {folder_key(path.name) for path in existing_folders}
     candidates: list[str] = []
     reasons: list[str] = []
 
     for name in configured_names:
         add_candidate(candidates, reasons, name, "configured in .jfo.toml", existing)
 
-    repeated_phrases = sorted(
-        (item for item in filename_phrases.items() if item[1] >= 2),
-        key=lambda item: (-item[1], -len(item[0].split()), item[0]),
-    )
-    for phrase, count in repeated_phrases:
+    categories = []
+    for name, keywords in GENERAL_CATEGORIES.items():
+        matches = [
+            (word, document_counts[word])
+            for word in keywords
+            if document_counts[word] >= 2
+        ]
+        if matches:
+            categories.append((name, *max(matches, key=lambda match: match[1])))
+    for name, word, documents in sorted(categories, key=lambda item: -item[2]):
         add_candidate(
             candidates,
             reasons,
-            NAME_ALIASES.get(phrase, phrase.title()),
-            f"repeated in {count} filenames",
+            name,
+            f"corpus term '{word}' appears in {documents} files",
             existing,
         )
 
@@ -117,26 +125,29 @@ def build_corpus(
             detail = ", ".join(f"{count} {suffix}" for suffix, count in sorted(matches))
             add_candidate(candidates, reasons, name, detail, existing)
 
-    for name, keywords in GENERAL_CATEGORIES.items():
-        matches = [
-            (word, document_counts[word])
-            for word in keywords
-            if document_counts[word] >= 2
-        ]
-        if matches:
-            word, documents = max(matches, key=lambda match: match[1])
-            add_candidate(
-                candidates,
-                reasons,
-                name,
-                f"corpus term '{word}' appears in {documents} files",
-                existing,
-            )
+    repeated = {phrase: count for phrase, count in filename_phrases.items() if count >= 2}
+    for phrase, count in sorted(
+        repeated.items(),
+        key=lambda item: (-item[1], -len(item[0].split()), item[0]),
+    ):
+        if any(
+            other != phrase and f" {phrase} " in f" {other} " and other_count >= count
+            for other, other_count in repeated.items()
+        ):
+            continue
+        add_candidate(
+            candidates,
+            reasons,
+            NAME_ALIASES.get(phrase, phrase.title()),
+            f"repeated in {count} filenames",
+            existing,
+        )
 
     return DiscoveryCorpus(
         words=stats,
         candidate_names=tuple(candidates[:max_candidates]),
         candidate_reasons=tuple(reasons[:max_candidates]),
+        omitted_candidates=max(len(candidates) - max_candidates, 0),
     )
 
 
@@ -158,9 +169,13 @@ def add_candidate(
     cleaned = " ".join(name.split()).strip(" -_")
     if (
         not NAME_PATTERN.fullmatch(cleaned)
-        or cleaned.casefold() in existing
-        or cleaned.casefold() in {candidate.casefold() for candidate in candidates}
+        or folder_key(cleaned) in existing
+        or folder_key(cleaned) in {folder_key(candidate) for candidate in candidates}
     ):
         return
     candidates.append(cleaned)
     reasons.append(reason)
+
+
+def folder_key(name: str) -> str:
+    return name.casefold().removesuffix("s").removesuffix("e")

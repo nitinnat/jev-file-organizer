@@ -6,7 +6,7 @@ import wave
 import zipfile
 from pathlib import Path
 
-from jev_file_organizer.extraction import TextExtractor
+from jev_file_organizer.extraction import TextExtractor, limit_pages
 
 
 def test_extracts_supported_text_and_falls_back_for_unsupported(tmp_path: Path) -> None:
@@ -119,3 +119,19 @@ def test_audio_is_never_transcribed_even_with_speech_recognition(tmp_path: Path)
         "markitdown",
         "[]",
     ]
+
+
+def test_limit_pages_keeps_text_before_first_slide_marker() -> None:
+    content = "Deck title\n<!-- Slide number: 1 -->\nAgenda\n<!-- Slide number: 2 -->\nBudget"
+
+    limited = limit_pages(content, 2)
+
+    assert "Deck title" in limited
+    assert "Agenda" in limited
+    assert "Budget" not in limited
+
+
+def test_limit_pages_ignores_comments_that_are_not_page_markers() -> None:
+    content = "<!-- Pagefind ignore -->\nIntro\n<!-- Page layout -->\nBody"
+
+    assert limit_pages(content, 1) == content

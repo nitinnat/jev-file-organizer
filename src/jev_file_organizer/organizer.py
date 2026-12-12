@@ -19,7 +19,7 @@ from .models import (
     ProposedFolder,
 )
 from .privacy import PrivacyPolicy
-from .scanner import child_folders, scan
+from .scanner import IGNORED_DIRECTORIES, child_folders, scan, tree_folders
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,7 @@ class PlanningResult:
     proposed_folders: list[ProposedFolder]
     latency_seconds: float
     excluded_files: list[Path]
+    omitted_candidates: int = 0
 
 
 def create_plan(
@@ -93,6 +94,7 @@ def create_intelligent_plan(
     source_order: list[Path] = []
     routes: dict[Path, list[Hop]] = {}
     privacy = privacy or PrivacyPolicy()
+    omitted_candidates = 0
     try:
         batches, excluded_files = selection or select_batches(
             root,
@@ -107,6 +109,7 @@ def create_intelligent_plan(
                 pending[batch.parent] = [extractor.extract(path) for path in batch.files]
                 source_order.extend(batch.files)
 
+        known_folders = tree_folders(root, include_hidden)
         # claim: 2026-10-03-complete-hierarchical-routing
         while pending:
             parent = min(
@@ -143,6 +146,7 @@ def create_intelligent_plan(
                     )
                     for name in requested
                     if name.casefold() not in existing
+                    and creatable(parent / name, include_hidden)
                 ]
                 options.extend(
                     FolderOption(
@@ -153,15 +157,20 @@ def create_intelligent_plan(
                     for folder in proposed
                 )
             elif discover_folders and len(evidence) >= min_folder_files:
-                corpus = build_corpus(evidence, child_paths, guidance.candidate_names)
+                corpus = build_corpus(evidence, known_folders, guidance.candidate_names)
+                omitted_candidates += corpus.omitted_candidates
                 proposed = sorted(
-                    classifier.discover(
-                        parent,
-                        evidence,
-                        corpus,
-                        guidance,
-                        threshold,
-                        min_folder_files,
+                    (
+                        folder
+                        for folder in classifier.discover(
+                            parent,
+                            evidence,
+                            corpus,
+                            guidance,
+                            threshold,
+                            min_folder_files,
+                        )
+                        if creatable(folder.path, include_hidden)
                     ),
                     key=lambda folder: folder.confidence,
                     reverse=True,
@@ -247,6 +256,15 @@ def create_intelligent_plan(
         proposed_folders=all_proposed,
         latency_seconds=time.perf_counter() - started,
         excluded_files=excluded_files,
+        omitted_candidates=omitted_candidates,
+    )
+
+
+def creatable(path: Path, include_hidden: bool) -> bool:
+    return (
+        not path.exists()
+        and path.name not in IGNORED_DIRECTORIES
+        and (include_hidden or not path.name.startswith("."))
     )
 
 

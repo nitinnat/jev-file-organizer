@@ -208,3 +208,136 @@ def test_requested_folders_respect_existing_folders_only(tmp_path: Path) -> None
 
     assert result.proposed_folders == []
     assert all(decision.status == DecisionStatus.NO_MATCH for decision in result.decisions)
+
+
+def test_candidate_cap_keeps_content_categories_over_filename_noise(tmp_path: Path) -> None:
+    contents = ["clinic patient lab", "clinic patient", "flight hotel", "flight itinerary"]
+    evidence = [
+        FileEvidence(tmp_path / f"dana-okafor-img-{index}.txt", content, "markitdown")
+        for index, content in enumerate(contents)
+    ]
+
+    capped = build_corpus(evidence, existing_folders=(), max_candidates=2)
+    uncapped = build_corpus(evidence, existing_folders=())
+
+    assert capped.candidate_names == ("Medical", "Travel")
+    assert capped.omitted_candidates == 1
+    assert uncapped.candidate_names == ("Medical", "Travel", "Dana Okafor")
+    assert uncapped.omitted_candidates == 0
+
+
+class RecordingClassifier:
+    def __init__(self) -> None:
+        self.candidates: dict[Path, tuple[str, ...]] = {}
+
+    def discover(
+        self,
+        parent: Path,
+        evidence: list[FileEvidence],
+        corpus: DiscoveryCorpus,
+        guidance: FolderGuidance,
+        threshold: float,
+        min_files: int,
+    ) -> list[ProposedFolder]:
+        self.candidates[parent] = corpus.candidate_names
+        return [ProposedFolder(parent / name, 0.9, ()) for name in corpus.candidate_names]
+
+    def classify(
+        self,
+        parent: Path,
+        evidence: list[FileEvidence],
+        destinations: list[FolderOption],
+        threshold: float,
+        guidance: FolderGuidance,
+    ) -> list[Decision]:
+        decisions = []
+        for item in evidence:
+            destination = next(
+                (
+                    option.path
+                    for option in destinations
+                    if option.path.name.casefold().removesuffix("s") in item.content
+                ),
+                None,
+            )
+            decisions.append(
+                Decision(
+                    source=item.path,
+                    destination=destination / item.path.name if destination else None,
+                    choice="folder_0" if destination else "none",
+                    confidence=0.9,
+                    status=DecisionStatus.MOVE if destination else DecisionStatus.NO_MATCH,
+                    extraction=item.extraction,
+                )
+            )
+        return decisions
+
+
+def write_files(folder: Path, names: list[str], content: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (folder / name).write_text(content, encoding="utf-8")
+
+
+def test_candidates_never_repeat_parent_ancestors_or_existing_folders(tmp_path: Path) -> None:
+    receipts = "receipt merchant total"
+    write_files(tmp_path / "Finance" / "Receipts", ["receipt-a.txt", "receipt-b.txt"], receipts)
+    write_files(tmp_path, ["receipt-c.txt", "receipt-d.txt"], receipts)
+    write_files(tmp_path / "Recipes", ["recipe-soup.txt", "recipe-bread.txt"], "recipe bake")
+    write_files(
+        tmp_path / "Finance" / "Taxes" / "2025",
+        ["taxes-w2.txt", "taxes-1099.txt"],
+        "tax withholding",
+    )
+    classifier = RecordingClassifier()
+
+    create_intelligent_plan(
+        tmp_path,
+        classifier,
+        TextExtractor(tmp_path, cache_enabled=False),
+        threshold=0.7,
+        discover_folders=True,
+    )
+
+    sent = classifier.candidates
+    assert not {"Receipts", "Receipt"} & set(sent[tmp_path / "Finance" / "Receipts"])
+    assert not {"Receipts", "Receipt"} & set(sent[tmp_path])
+    assert not {"Recipes", "Recipe"} & set(sent[tmp_path / "Recipes"])
+    assert not {"Taxes", "Tax"} & set(sent[tmp_path / "Finance" / "Taxes" / "2025"])
+
+
+def test_replanning_an_organized_tree_proposes_and_moves_nothing(tmp_path: Path) -> None:
+    write_files(tmp_path, ["recipe-soup.txt", "recipe-bread.txt"], "recipe ingredients")
+    write_files(tmp_path, ["receipt-cafe.txt", "receipt-books.txt"], "receipt merchant total")
+    extractor = TextExtractor(tmp_path, cache_enabled=False)
+
+    first = create_intelligent_plan(
+        tmp_path, RecordingClassifier(), extractor, threshold=0.7, discover_folders=True
+    )
+    for folder in first.proposed_folders:
+        folder.path.mkdir()
+    for decision in first.decisions:
+        decision.source.rename(decision.destination)
+    second = create_intelligent_plan(
+        tmp_path, RecordingClassifier(), extractor, threshold=0.7, discover_folders=True
+    )
+
+    assert {folder.path.name for folder in first.proposed_folders} == {"Recipes", "Receipts"}
+    assert second.proposed_folders == []
+    assert all(decision.status == DecisionStatus.NO_MATCH for decision in second.decisions)
+
+
+def test_proposed_folders_skip_existing_files_and_ignored_names(tmp_path: Path) -> None:
+    write_files(tmp_path, ["travel-one.txt", "travel-two.txt"], ".jfo finance travel")
+    (tmp_path / "Finance").write_text(".jfo finance travel", encoding="utf-8")
+
+    result = create_intelligent_plan(
+        tmp_path,
+        RecordingClassifier(),
+        TextExtractor(tmp_path, cache_enabled=False),
+        threshold=0.7,
+        discover_folders=True,
+        requested_folders=(".jfo", "Finance", "Travel"),
+    )
+
+    assert [folder.path.name for folder in result.proposed_folders] == ["Travel"]
