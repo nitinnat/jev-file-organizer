@@ -23,7 +23,7 @@ jfo configure
 jfo doctor
 ```
 
-You can provide `TYPESAFE_API_KEY` through the environment instead. JFO never loads `.env` files, including any in the folder it organizes or its parents. Do not commit API keys or `.env` files.
+You can provide `TYPESAFE_API_KEY` through the environment instead. JFO never loads `.env` files, including any in the folder it organizes or its parents. Docker Compose separately loads the repository checkout's own `.env` (see `compose.yaml`). Do not commit API keys or `.env` files.
 
 ## Choose how folders are selected
 
