@@ -1,12 +1,39 @@
 import logging
+import os
 import re
 from pathlib import Path
-
-from markitdown import MarkItDown, UnsupportedFormatException
 
 from .cache import ExtractionCache
 from .models import FileEvidence
 from .privacy import PrivacyPolicy
+
+# magika, imported by markitdown, calls load_dotenv() at import time.
+_dotenv_disabled = os.environ.get("PYTHON_DOTENV_DISABLED")
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+from markitdown import (  # noqa: E402
+    PRIORITY_GENERIC_FILE_FORMAT,
+    MarkItDown,
+    UnsupportedFormatException,
+)
+from markitdown.converters import (  # noqa: E402
+    CsvConverter,
+    DocxConverter,
+    EpubConverter,
+    HtmlConverter,
+    IpynbConverter,
+    OutlookMsgConverter,
+    PdfConverter,
+    PlainTextConverter,
+    PptxConverter,
+    RssConverter,
+    XlsConverter,
+    XlsxConverter,
+    ZipConverter,
+)
+
+os.environ.pop("PYTHON_DOTENV_DISABLED")
+if _dotenv_disabled is not None:
+    os.environ["PYTHON_DOTENV_DISABLED"] = _dotenv_disabled
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +51,7 @@ class TextExtractor:
         refresh_cache: bool = False,
         privacy: PrivacyPolicy | None = None,
     ) -> None:
-        self._converter = MarkItDown(enable_plugins=False)
+        self._converter = local_converter()
         self._max_chars = max_chars
         self._max_pages = max_pages
         self._privacy = privacy or PrivacyPolicy()
@@ -72,6 +99,26 @@ class TextExtractor:
 
     def flush(self) -> None:
         self.cache.flush()
+
+
+def local_converter() -> MarkItDown:
+    converter = MarkItDown(enable_builtins=False, enable_plugins=False)
+    for generic in (PlainTextConverter(), ZipConverter(markitdown=converter), HtmlConverter()):
+        converter.register_converter(generic, priority=PRIORITY_GENERIC_FILE_FORMAT)
+    for specific in (
+        RssConverter(),
+        DocxConverter(),
+        XlsxConverter(),
+        XlsConverter(),
+        PptxConverter(),
+        IpynbConverter(),
+        PdfConverter(),
+        OutlookMsgConverter(),
+        EpubConverter(),
+        CsvConverter(),
+    ):
+        converter.register_converter(specific)
+    return converter
 
 
 def limit_pages(content: str, max_pages: int) -> str:

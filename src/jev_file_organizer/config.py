@@ -1,8 +1,9 @@
 import json
 import os
+import stat
+import tempfile
 from pathlib import Path
 
-from dotenv import dotenv_values
 from platformdirs import user_config_path
 
 APP_NAME = "jfo"
@@ -15,19 +16,25 @@ def config_path() -> Path:
 def save_api_key(api_key: str) -> Path:
     path = config_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path.write_text(json.dumps({"typesafe_api_key": api_key.strip()}), encoding="utf-8")
-    path.chmod(0o600)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        json.dump({"typesafe_api_key": api_key.strip()}, file)
+    os.replace(temporary, path)
     return path
 
 
-def resolve_api_key(directory: Path) -> str | None:
+def resolve_api_key() -> str | None:
     if value := os.getenv("TYPESAFE_API_KEY"):
         return value
 
-    if value := dotenv_values(directory / ".env").get("TYPESAFE_API_KEY"):
-        return value
-
     path = config_path()
-    if not path.exists():
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
         return None
-    return json.loads(path.read_text(encoding="utf-8")).get("typesafe_api_key")
+    except OSError as error:
+        raise ValueError(f"refusing API key file {path}: {error.strerror}") from error
+    with os.fdopen(descriptor, encoding="utf-8") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError(f"refusing API key file {path}: not a regular file")
+        return json.load(file).get("typesafe_api_key")

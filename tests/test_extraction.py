@@ -1,3 +1,9 @@
+import importlib.util
+import os
+import subprocess
+import sys
+import wave
+import zipfile
 from pathlib import Path
 
 from jev_file_organizer.extraction import TextExtractor
@@ -33,3 +39,83 @@ def test_falls_back_when_markitdown_converter_crashes(tmp_path: Path) -> None:
 
     assert evidence.content == "unicode.json"
     assert evidence.extraction == "filename_conversion_error"
+
+
+NETWORK_GUARDED_EXTRACT = """
+import socket, sys
+from pathlib import Path
+
+attempts = []
+
+def refuse(*args, **kwargs):
+    attempts.append(args)
+    raise OSError("network disabled")
+
+socket.getaddrinfo = refuse
+socket.socket.connect = refuse
+
+from jev_file_organizer.extraction import TextExtractor
+
+extractor = TextExtractor(Path(sys.argv[1]).parent, cache_enabled=False)
+for name in sys.argv[1:]:
+    evidence = extractor.extract(Path(name))
+    print(evidence.extraction)
+print(attempts)
+"""
+
+SPEECH_RECOGNITION_STUB = """
+import socket
+
+class AudioFile:
+    def __init__(self, source):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+class Recognizer:
+    def record(self, source):
+        return source
+
+    def recognize_google(self, audio):
+        socket.create_connection(("www.google.com", 80))
+"""
+
+
+def test_transcription_dependencies_are_not_installed() -> None:
+    assert importlib.util.find_spec("speech_recognition") is None
+    assert importlib.util.find_spec("pydub") is None
+
+
+def test_audio_is_never_transcribed_even_with_speech_recognition(tmp_path: Path) -> None:
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "speech_recognition.py").write_text(SPEECH_RECOGNITION_STUB, encoding="utf-8")
+    (stubs / "pydub.py").write_text("", encoding="utf-8")
+    audio = tmp_path / "tone.wav"
+    with wave.open(str(audio), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(8000)
+        stream.writeframes(b"\x00\x00" * 8000)
+    archive = tmp_path / "recordings.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.write(audio, "nested/tone.wav")
+    env = os.environ | {"PYTHONPATH": os.pathsep.join([str(stubs), *sys.path])}
+
+    result = subprocess.run(
+        [sys.executable, "-c", NETWORK_GUARDED_EXTRACT, str(audio), str(archive)],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.stdout.splitlines() == [
+        "filename_unsupported",
+        "markitdown",
+        "[]",
+    ]

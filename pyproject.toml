@@ -17,9 +17,9 @@ classifiers = [
     "Topic :: Desktop Environment :: File Managers",
 ]
 dependencies = [
-    "markitdown[all]==0.1.7",
+    "markitdown[pdf,docx,pptx,xlsx,xls,outlook]==0.1.7",
     "platformdirs>=4.4.0,<5.0.0",
-    "python-dotenv>=1.1.1,<2.0.0",
+    "python-dotenv>=1.2.0,<2.0.0",
     "rich>=14.1.0,<15.0.0",
     "typer>=0.19.2,<0.20.0",
     "typesafe-sdk>=0.7.0,<0.8.0",
