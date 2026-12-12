@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import hashlib
 import os
@@ -9,6 +10,7 @@ from platformdirs import user_cache_path, user_state_path
 from .config import APP_NAME, config_path
 
 FULL_FSYNC = getattr(fcntl, "F_FULLFSYNC", None)
+FULL_FSYNC_UNSUPPORTED = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOTTY}
 
 
 def cache_home() -> Path:
@@ -69,7 +71,9 @@ def sync(descriptor: int) -> None:
         return
     try:
         fcntl.fcntl(descriptor, FULL_FSYNC)
-    except OSError:
+    except OSError as error:
+        if error.errno not in FULL_FSYNC_UNSUPPORTED:
+            raise
         os.fsync(descriptor)
 
 

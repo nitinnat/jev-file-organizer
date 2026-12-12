@@ -200,15 +200,16 @@ def test_clearing_all_caches_keeps_plans_with_shared_bases(tmp_path: Path, monke
     assert store.undo()["id"] == plan_id
 
 
-def three_moves(root: Path, names: tuple[str, ...] = ("a.txt", "b.txt", "c.txt")) -> str:
+def three_moves(
+    root: Path, names: tuple[str, ...] = ("a.txt", "b.txt", "c.txt"), folder: str = "Finance"
+) -> str:
     sources = [root / name for name in names]
     for source in sources:
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text(source.name, encoding="utf-8")
-    folder = root / "Finance"
     return PlanStore(root).create(
-        [decision_for(source, folder / source.name) for source in sources],
-        [ProposedFolder(folder, 0.9, tuple(sources))],
+        [decision_for(source, root / folder / source.name) for source in sources],
+        [ProposedFolder(root / folder, 0.9, tuple(sources))],
         threshold=0.7,
         model="jev-test",
         collision="skip",
@@ -230,14 +231,17 @@ MOVED = {
 }
 
 
-def failing_on(call: int, effect):
+def failing_on(call: int, effect, after: bool = False):
     real = plans.move_no_replace
     calls = count(1)
 
-    def move(source: Path, destination: Path, linked) -> None:
-        if next(calls) == call:
+    def move(source: Path, destination: Path) -> None:
+        hit = not source.name.startswith(".jfo-") and next(calls) == call
+        if hit and not after:
             effect(source, destination)
-        real(source, destination, linked)
+        real(source, destination)
+        if hit and after:
+            effect(source, destination)
 
     return move
 
@@ -246,26 +250,8 @@ def interrupt(source: Path, destination: Path) -> None:
     raise KeyboardInterrupt
 
 
-def interrupt_before_unlinking(monkeypatch, name: str) -> None:
-    real = os.unlink
-
-    def unlink(path, *args, **kwargs) -> None:
-        if os.path.basename(path) == name and "Finance" not in os.fspath(path):
-            raise KeyboardInterrupt
-        real(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "unlink", unlink)
-
-
-def rename_unsupported(monkeypatch) -> None:
-    def unsupported(source: Path, target: Path) -> None:
-        raise OSError(errno.EINVAL, "unsupported")
-
-    monkeypatch.setattr(plans, "rename_no_replace", unsupported)
-
-
 CHILD = """
-import errno, os, signal, sys
+import os, signal, sys
 from itertools import count
 from pathlib import Path
 from jev_file_organizer import plans, state
@@ -276,17 +262,14 @@ calls = count(1)
 rename, unlink = plans.rename_no_replace, os.unlink
 
 def killing_rename(source, target):
-    if mode == "link":
-        raise OSError(errno.EINVAL, "unsupported")
     rename(source, target)
-    if next(calls) == int(kill_at):
+    if mode == "folder" and source.name.startswith(".jfo-"):
+        os.kill(os.getpid(), signal.SIGKILL)
+    if not source.name.startswith(".jfo-") and next(calls) == int(kill_at):
         os.kill(os.getpid(), signal.SIGKILL)
 
 def killing_unlink(path, *args, **kwargs):
-    path = Path(path)
-    if mode == "final" and path.suffix == ".journal":
-        os.kill(os.getpid(), signal.SIGKILL)
-    if mode == "link" and path.suffix == ".txt" and next(calls) == int(kill_at):
+    if mode == "final" and str(path).endswith(".journal"):
         os.kill(os.getpid(), signal.SIGKILL)
     unlink(path, *args, **kwargs)
 
@@ -306,48 +289,43 @@ def in_another_process(
     )
 
 
-def killed(store: PlanStore, plan_id: str, action: str, mode: str, kill_at: int = 2) -> None:
+def killed(store: PlanStore, plan_id: str, action: str, kill_at: int = 2, mode="rename") -> None:
     result = in_another_process(store.root, plan_id, action, mode, kill_at)
     assert result.returncode == -signal.SIGKILL, result.stderr
 
 
-@pytest.mark.parametrize("mode", ["rename", "link"])
-def test_interrupted_apply_restores_the_tree(tmp_path: Path, monkeypatch, mode: str) -> None:
-    store = PlanStore(tmp_path)
-    plan_id = three_moves(tmp_path)
-    before = snapshot(tmp_path)
-    if mode == "link":
-        rename_unsupported(monkeypatch)
-        interrupt_before_unlinking(monkeypatch, "b.txt")
-    else:
-        monkeypatch.setattr(plans, "move_no_replace", failing_on(2, interrupt))
-
-    with pytest.raises(KeyboardInterrupt):
-        store.apply(plan_id)
-
-    assert snapshot(tmp_path) == before
-    assert store.load(plan_id)["status"] == "preview"
-    assert not (store.directory / f"{plan_id}.journal").exists()
-
-
-def interrupt_writing(monkeypatch, status: str, published: bool) -> None:
+def interrupt_writing(monkeypatch, status: str, error: BaseException, published: bool) -> None:
     real = plans.write_private
 
     def write(path: Path, text: str, exclusive: bool = False) -> None:
         if f'"status": "{status}"' in text:
             if published:
                 real(path, text, exclusive)
-            raise KeyboardInterrupt
+            raise error
         real(path, text, exclusive)
 
     monkeypatch.setattr(plans, "write_private", write)
+
+
+def test_interrupted_apply_restores_the_tree(tmp_path: Path, monkeypatch) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    before = snapshot(tmp_path)
+    monkeypatch.setattr(plans, "move_no_replace", failing_on(2, interrupt))
+
+    with pytest.raises(KeyboardInterrupt):
+        store.apply(plan_id)
+
+    assert snapshot(tmp_path) == before
+    assert store.load(plan_id)["status"] == "preview"
+    assert not (store.directory / f"{plan_id}.journal").exists()
 
 
 def test_interrupt_before_applied_is_published_rolls_back(tmp_path: Path, monkeypatch) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
     before = snapshot(tmp_path)
-    interrupt_writing(monkeypatch, "applied", published=False)
+    interrupt_writing(monkeypatch, "applied", KeyboardInterrupt(), published=False)
 
     with pytest.raises(KeyboardInterrupt):
         store.apply(plan_id)
@@ -356,24 +334,26 @@ def test_interrupt_before_applied_is_published_rolls_back(tmp_path: Path, monkey
     assert store.load(plan_id)["status"] == "preview"
 
 
-def test_interrupt_after_applied_is_published_keeps_the_apply(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError(errno.EIO, "sync failed")])
+def test_failure_after_applied_is_published_keeps_the_apply_and_journal(
+    tmp_path: Path, monkeypatch, error: BaseException
+) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
-    interrupt_writing(monkeypatch, "applied", published=True)
+    interrupt_writing(monkeypatch, "applied", error, published=True)
 
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises((KeyboardInterrupt, PlanError)):
         store.apply(plan_id)
 
     assert snapshot(tmp_path) == MOVED
     assert store.load(plan_id)["status"] == "applied"
-    assert not (store.directory / f"{plan_id}.journal").exists()
+    assert (store.directory / f"{plan_id}.journal").exists()
 
 
-@pytest.mark.parametrize("mode", ["rename", "link"])
-def test_hard_killed_apply_is_rolled_back_by_the_next_apply(tmp_path: Path, mode: str) -> None:
+def test_hard_killed_apply_is_rolled_back_by_the_next_apply(tmp_path: Path) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
-    killed(store, plan_id, "apply", mode)
+    killed(store, plan_id, "apply")
     assert store.load(plan_id)["status"] == "applying"
 
     assert store.apply(plan_id)["moves"] == 3
@@ -382,12 +362,11 @@ def test_hard_killed_apply_is_rolled_back_by_the_next_apply(tmp_path: Path, mode
     assert store.load(plan_id)["status"] == "applied"
 
 
-@pytest.mark.parametrize("mode", ["rename", "link"])
-def test_hard_killed_apply_is_rolled_back_by_undo(tmp_path: Path, mode: str) -> None:
+def test_hard_killed_apply_is_rolled_back_by_undo(tmp_path: Path) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
     before = snapshot(tmp_path)
-    killed(store, plan_id, "apply", mode, kill_at=3)
+    killed(store, plan_id, "apply", kill_at=3)
 
     assert store.undo() == {"id": plan_id, "rolled_back": True}
 
@@ -399,7 +378,7 @@ def test_lost_applying_status_is_recovered_from_the_journal(tmp_path: Path) -> N
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
     before = snapshot(tmp_path)
-    killed(store, plan_id, "apply", "rename")
+    killed(store, plan_id, "apply")
     path = store.directory / f"{plan_id}.json"
     path.write_text(path.read_text(encoding="utf-8").replace('"applying"', '"preview"'))
 
@@ -410,13 +389,12 @@ def test_lost_applying_status_is_recovered_from_the_journal(tmp_path: Path) -> N
     assert snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize("mode", ["rename", "link"])
-def test_hard_killed_undo_finishes_on_rerun(tmp_path: Path, mode: str) -> None:
+def test_hard_killed_undo_finishes_on_rerun(tmp_path: Path) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
     before = snapshot(tmp_path)
     store.apply(plan_id)
-    killed(store, plan_id, "undo", mode)
+    killed(store, plan_id, "undo")
     assert store.load(plan_id)["status"] == "undoing"
 
     store.undo()
@@ -437,6 +415,7 @@ def test_interrupted_undo_finishes_on_rerun(tmp_path: Path, monkeypatch) -> None
     with pytest.raises(PlanError, match=f"run jfo undo {plan_id} to finish"):
         store.apply(plan_id)
     (tmp_path / "c.txt").write_text("edited after it came home", encoding="utf-8")
+    monkeypatch.undo()
 
     assert store.undo()["id"] == plan_id
     assert snapshot(tmp_path) == {
@@ -447,18 +426,60 @@ def test_interrupted_undo_finishes_on_rerun(tmp_path: Path, monkeypatch) -> None
     assert store.load(plan_id)["status"] == "undone"
 
 
-def test_first_undo_refuses_when_the_moved_file_is_gone(tmp_path: Path) -> None:
+def test_resumed_undo_syncs_folders_of_moves_it_skips(tmp_path: Path, monkeypatch) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path, ("one/a.txt", "two/b.txt", "three/c.txt"))
+    store.apply(plan_id)
+    monkeypatch.setattr(plans, "move_no_replace", failing_on(2, interrupt))
+    with pytest.raises(KeyboardInterrupt):
+        store.undo(plan_id)
+    monkeypatch.undo()
+    events = []
+    real_sync, real_write = plans.sync_directory, plans.write_private
+
+    def sync_directory(path: Path) -> None:
+        events.append(path)
+        real_sync(path)
+
+    def write(path: Path, text: str, exclusive: bool = False) -> None:
+        if '"status": "undone"' in text:
+            events.append("undone")
+        real_write(path, text, exclusive)
+
+    monkeypatch.setattr(plans, "sync_directory", sync_directory)
+    monkeypatch.setattr(plans, "write_private", write)
+
+    store.undo(plan_id)
+
+    assert tmp_path / "three" in events[: events.index("undone")]
+
+
+def test_first_undo_refuses_when_the_moved_file_is_missing(tmp_path: Path) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
     store.apply(plan_id)
     (tmp_path / "Finance" / "b.txt").unlink()
-    (tmp_path / "b.txt").write_text("unrelated", encoding="utf-8")
     before = snapshot(tmp_path)
 
-    with pytest.raises(PlanError, match="original path now exists"):
+    with pytest.raises(PlanError, match="moved file is missing"):
         store.undo(plan_id)
 
     assert snapshot(tmp_path) == before
+    assert store.load(plan_id)["status"] == "applied"
+
+
+def test_undo_refuses_a_symlink_in_place_of_the_moved_file(tmp_path: Path) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    store.apply(plan_id)
+    elsewhere = tmp_path / "elsewhere.txt"
+    (tmp_path / "Finance" / "b.txt").rename(elsewhere)
+    (tmp_path / "Finance" / "b.txt").symlink_to(elsewhere)
+
+    with pytest.raises(PlanError, match="moved file is missing"):
+        store.undo(plan_id)
+
+    assert (tmp_path / "Finance" / "a.txt").is_file()
     assert store.load(plan_id)["status"] == "applied"
 
 
@@ -481,7 +502,7 @@ def test_undo_with_a_missing_original_folder_moves_nothing(tmp_path: Path) -> No
     inbox.rmdir()
     before = snapshot(tmp_path)
 
-    with pytest.raises(PlanError, match="original folder is missing"):
+    with pytest.raises(PlanError, match="inbox is no longer a real folder"):
         store.undo(plan_id)
 
     assert snapshot(tmp_path) == before
@@ -550,12 +571,9 @@ def test_case_insensitive_collision_rolls_back(tmp_path: Path, monkeypatch) -> N
     assert store.load(plan_id)["status"] == "preview"
 
 
-@pytest.mark.parametrize("mode", ["rename", "link"])
 def test_destination_created_just_before_the_move_is_never_overwritten(
-    tmp_path: Path, monkeypatch, mode: str
+    tmp_path: Path, monkeypatch
 ) -> None:
-    if mode == "link":
-        rename_unsupported(monkeypatch)
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
     before = snapshot(tmp_path)
@@ -572,51 +590,28 @@ def test_destination_created_just_before_the_move_is_never_overwritten(
     assert store.load(plan_id)["status"] == "preview"
 
 
-def test_a_users_hard_link_at_the_destination_survives_rollback(
-    tmp_path: Path, monkeypatch
-) -> None:
-    store = PlanStore(tmp_path)
-    plan_id = three_moves(tmp_path)
-
-    def users_link(source: Path, destination: Path) -> None:
-        os.link(source, destination)
-
-    monkeypatch.setattr(plans, "move_no_replace", failing_on(2, users_link))
-
-    with pytest.raises(PlanError, match="rolled back"):
-        store.apply(plan_id)
-
-    assert os.path.samefile(tmp_path / "b.txt", tmp_path / "Finance" / "b.txt")
-
-
 def replace_with_file(old: Path, new: Path) -> None:
-    old.unlink()
     old.write_text("unrelated", encoding="utf-8")
 
 
 def replace_with_symlink(old: Path, new: Path) -> None:
-    old.unlink()
     old.symlink_to(new)
 
 
 @pytest.mark.parametrize("replace", [replace_with_file, replace_with_symlink])
 def test_recovery_never_deletes_the_only_copy(tmp_path: Path, monkeypatch, replace) -> None:
-    rename_unsupported(monkeypatch)
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
-    real_unlink = os.unlink
 
-    def outsider_before_unlink(path, *args, **kwargs) -> None:
-        if os.fspath(path) == str(tmp_path / "b.txt"):
-            monkeypatch.setattr(os, "unlink", real_unlink)
-            replace(tmp_path / "b.txt", tmp_path / "Finance" / "b.txt")
-            raise KeyboardInterrupt
-        real_unlink(path, *args, **kwargs)
+    def outsider_then_interrupt(source: Path, destination: Path) -> None:
+        replace(source, destination)
+        raise KeyboardInterrupt
 
-    monkeypatch.setattr(os, "unlink", outsider_before_unlink)
+    monkeypatch.setattr(plans, "move_no_replace", failing_on(2, outsider_then_interrupt, True))
 
     with pytest.raises(PlanError, match="occupied"):
         store.apply(plan_id)
+    monkeypatch.undo()
     with pytest.raises(PlanError, match="occupied"):
         store.undo(plan_id)
 
@@ -625,57 +620,239 @@ def test_recovery_never_deletes_the_only_copy(tmp_path: Path, monkeypatch, repla
     assert store.load(plan_id)["status"] == "applying"
 
 
-def test_link_fallback_moves_and_undoes(tmp_path: Path, monkeypatch) -> None:
-    rename_unsupported(monkeypatch)
+def test_rollback_replays_recorded_paths_and_refuses_symlinked_folders(tmp_path: Path) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path, ("inbox/a.txt", "inbox/b.txt"))
+    killed(store, plan_id, "apply", kill_at=1)
+    (tmp_path / "inbox").rename(tmp_path / "saved")
+    (tmp_path / "inbox").symlink_to(tmp_path / "saved")
+
+    with pytest.raises(PlanError, match="inbox is no longer a real folder"):
+        store.undo(plan_id)
+
+    assert (tmp_path / "Finance" / "a.txt").read_bytes() == b"a.txt"
+    assert store.load(plan_id)["status"] == "applying"
+
+
+def test_rollback_refuses_when_a_moved_file_is_at_neither_name(tmp_path: Path) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    killed(store, plan_id, "apply")
+    (tmp_path / "Finance" / "a.txt").unlink()
+
+    with pytest.raises(PlanError, match="no longer at"):
+        store.undo(plan_id)
+
+    assert store.load(plan_id)["status"] == "applying"
+
+
+def test_rollback_keeps_a_folder_it_did_not_create(tmp_path: Path, monkeypatch) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
     before = snapshot(tmp_path)
+    real_mkdir = Path.mkdir
+
+    def outsider_creates_it_first(path: Path, *args, **kwargs) -> None:
+        real_mkdir(path, *args, **kwargs)
+        if path.name.startswith(".jfo-"):
+            real_mkdir(tmp_path / "Finance")
+
+    monkeypatch.setattr(Path, "mkdir", outsider_creates_it_first)
+
+    with pytest.raises(PlanError, match="rolled back"):
+        store.apply(plan_id)
+
+    assert snapshot(tmp_path) == {**before, "Finance": None}
+    assert store.load(plan_id)["status"] == "preview"
+
+
+def test_folder_created_just_before_a_crash_is_rolled_back(tmp_path: Path) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    killed(store, plan_id, "apply", kill_at=0, mode="folder")
+    assert (tmp_path / "Finance").is_dir()
 
     store.apply(plan_id)
+
     assert snapshot(tmp_path) == MOVED
-    store.undo(plan_id)
-    assert snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize(
-    ("rename_errno", "link_errno"), [(errno.EXDEV, None), (errno.EINVAL, errno.EPERM)]
-)
-def test_moves_that_cannot_be_made_safely_are_refused(
-    tmp_path: Path, monkeypatch, rename_errno: int, link_errno: int | None
-) -> None:
+def test_undo_keeps_a_replacement_of_a_folder_it_created(tmp_path: Path) -> None:
+    source = tmp_path / "a.txt"
+    source.write_text("a", encoding="utf-8")
+    store = PlanStore(tmp_path)
+    plan_id = store.create(
+        [decision_for(source, tmp_path / "Finance" / "a.txt")],
+        [
+            ProposedFolder(tmp_path / "Finance", 0.9, (source,)),
+            ProposedFolder(tmp_path / "Extra", 0.9, (source,)),
+        ],
+        threshold=0.7,
+        model="jev-test",
+        collision="skip",
+    )
+    store.apply(plan_id)
+    (tmp_path / "Extra").rename(tmp_path / "Kept")
+    (tmp_path / "Extra").mkdir()
+
+    assert store.undo(plan_id)["folders"] == 1
+
+    assert (tmp_path / "Extra").is_dir()
+    assert not (tmp_path / "Finance").exists()
+
+
+def test_link_fallback_is_gone_and_unsafe_moves_are_refused(tmp_path: Path, monkeypatch) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
     before = snapshot(tmp_path)
+    monkeypatch.setattr(plans, "NATIVE_RENAME", None)
 
-    def refuse(source: Path, target: Path) -> None:
-        raise OSError(rename_errno, "refused")
-
-    def no_links(*args, **kwargs) -> None:
-        raise OSError(link_errno, "no hard links")
-
-    monkeypatch.setattr(plans, "rename_no_replace", refuse)
-    monkeypatch.setattr(os, "link", no_links)
-
-    with pytest.raises(PlanError, match="without risking an overwrite"):
+    with pytest.raises(PlanError, match="no atomic rename"):
         store.apply(plan_id)
 
     assert snapshot(tmp_path) == before
     assert store.load(plan_id)["status"] == "preview"
 
 
-def test_rename_no_replace_refuses_an_existing_target(tmp_path: Path) -> None:
+@pytest.mark.parametrize("code", [errno.EXDEV, errno.EINVAL, errno.ENOTSUP, errno.ENOSYS])
+def test_moves_without_an_atomic_no_replace_rename_are_refused(
+    tmp_path: Path, monkeypatch, code: int
+) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    before = snapshot(tmp_path)
+
+    def unsupported(source: Path, target: Path) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(plans, "rename_no_replace", unsupported)
+
+    with pytest.raises(PlanError, match="no atomic rename"):
+        store.apply(plan_id)
+
+    assert snapshot(tmp_path) == before
+    assert store.load(plan_id)["status"] == "preview"
+
+
+def test_native_rename_refuses_an_existing_target(tmp_path: Path) -> None:
     source = tmp_path / "a.txt"
     source.write_text("a", encoding="utf-8")
     occupied = tmp_path / "occupied.txt"
     occupied.write_text("keep", encoding="utf-8")
-
-    with pytest.raises(FileExistsError):
+    try:
         plans.rename_no_replace(source, occupied)
+    except FileExistsError:
+        pass
+    except OSError as error:
+        if error.errno in plans.RENAME_UNSUPPORTED:
+            pytest.skip(f"no atomic no-replace rename here: {error.strerror}")
+        raise
+
     plans.rename_no_replace(source, tmp_path / "b.txt")
 
     assert occupied.read_text(encoding="utf-8") == "keep"
     assert (tmp_path / "b.txt").read_text(encoding="utf-8") == "a"
     assert not source.exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "propagates"), [(errno.EIO, True), (errno.ENOTSUP, False), (errno.EINVAL, False)]
+)
+def test_full_fsync_errors_propagate_unless_unsupported(
+    tmp_path: Path, monkeypatch, code: int, propagates: bool
+) -> None:
+    def full_fsync(descriptor: int, command: int) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(state, "FULL_FSYNC", 51)
+    monkeypatch.setattr(state.fcntl, "fcntl", full_fsync)
+    path = tmp_path / "file"
+    path.write_text("x", encoding="utf-8")
+
+    with open(path, "rb") as stream:
+        if propagates:
+            with pytest.raises(OSError):
+                state.sync(stream.fileno())
+        else:
+            state.sync(stream.fileno())
+
+
+def test_source_vanishing_before_its_move_is_a_conflict(tmp_path: Path, monkeypatch) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    real = plans.write_private
+
+    def vanish(path: Path, text: str, exclusive: bool = False) -> None:
+        real(path, text, exclusive)
+        if '"status": "applying"' in text:
+            (tmp_path / "b.txt").unlink()
+
+    monkeypatch.setattr(plans, "write_private", vanish)
+
+    with pytest.raises(PlanError, match="no longer a regular file"):
+        store.apply(plan_id)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.txt", "c.txt"]
+    assert store.load(plan_id)["status"] == "preview"
+
+
+def test_a_failed_undo_attempt_never_counts_as_restored(tmp_path: Path, monkeypatch) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    store.apply(plan_id)
+
+    def appear(source: Path, destination: Path) -> None:
+        destination.write_text("appeared", encoding="utf-8")
+
+    monkeypatch.setattr(plans, "move_no_replace", failing_on(1, appear))
+
+    with pytest.raises(PlanError, match="undo stopped"):
+        store.undo(plan_id)
+    monkeypatch.undo()
+    with pytest.raises(PlanError, match="original path now exists"):
+        store.undo(plan_id)
+
+    assert (tmp_path / "c.txt").read_text(encoding="utf-8") == "appeared"
+    assert (tmp_path / "Finance" / "c.txt").read_text(encoding="utf-8") == "c.txt"
+    assert store.load(plan_id)["status"] == "undoing"
+
+
+def test_rerun_rollback_ignores_files_appearing_at_finished_destinations(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = three_moves(tmp_path)
+    killed(store, plan_id, "apply", kill_at=3)
+
+    def appear_then_crash(source: Path, target: Path) -> None:
+        source.write_text("appeared", encoding="utf-8")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(plans, "move_no_replace", failing_on(1, appear_then_crash, True))
+    with pytest.raises(KeyboardInterrupt):
+        store.undo(plan_id)
+    monkeypatch.undo()
+
+    assert store.undo(plan_id) == {"id": plan_id, "rolled_back": True}
+    assert (tmp_path / "c.txt").read_text(encoding="utf-8") == "c.txt"
+    assert store.load(plan_id)["status"] == "preview"
+
+
+def test_undo_prefers_interrupted_then_most_recently_applied(tmp_path: Path) -> None:
+    store = PlanStore(tmp_path)
+    older = three_moves(tmp_path, ("a.txt",), "Old")
+    newer = three_moves(tmp_path, ("b.txt",), "New")
+    store.apply(newer)
+    store.apply(older)
+
+    assert store.latest() == older
+
+    interrupted = three_moves(tmp_path, ("c.txt", "d.txt"), "Mid")
+    killed(store, interrupted, "apply", kill_at=1)
+    assert store.latest() == interrupted
+    other = three_moves(tmp_path, ("e.txt",), "Other")
+    with pytest.raises(PlanError, match=f"run jfo undo {interrupted}"):
+        store.apply(other)
 
 
 def test_corrupt_plan_files_are_skipped(tmp_path: Path, caplog) -> None:
@@ -715,7 +892,7 @@ def test_plans_created_in_the_same_instant_never_overwrite(tmp_path: Path, monke
 def test_stale_journal_after_a_finished_apply_is_pruned(tmp_path: Path) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
-    killed(store, plan_id, "apply", "final", kill_at=0)
+    killed(store, plan_id, "apply", kill_at=0, mode="final")
     assert store.load(plan_id)["status"] == "applied"
 
     three_moves(tmp_path, ("x.txt",))
@@ -727,7 +904,7 @@ def test_stale_journal_after_a_finished_apply_is_pruned(tmp_path: Path) -> None:
 def test_preview_is_refused_while_a_plan_is_interrupted(tmp_path: Path) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
-    killed(store, plan_id, "apply", "rename")
+    killed(store, plan_id, "apply")
 
     result = CliRunner().invoke(app, ["--path", str(tmp_path)])
     assert result.exit_code == 1
@@ -820,66 +997,3 @@ def test_plans_command_lists_newest_first(tmp_path: Path) -> None:
         (pending, "preview", "3"),
         (applied, "applied", "1"),
     ]
-
-
-def test_a_users_hard_link_is_never_unlinked_after_a_crash(tmp_path: Path, monkeypatch) -> None:
-    rename_unsupported(monkeypatch)
-    store = PlanStore(tmp_path)
-    plan_id = three_moves(tmp_path)
-
-    def users_link_then_crash(source: Path, destination: Path) -> None:
-        os.link(source, destination)
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(plans, "move_no_replace", failing_on(2, users_link_then_crash))
-
-    with pytest.raises(PlanError, match="same file"):
-        store.apply(plan_id)
-
-    assert os.path.samefile(tmp_path / "b.txt", tmp_path / "Finance" / "b.txt")
-    assert store.load(plan_id)["status"] == "applying"
-
-
-def test_undo_never_skips_a_file_that_appeared_at_its_original_path(
-    tmp_path: Path, monkeypatch
-) -> None:
-    store = PlanStore(tmp_path)
-    plan_id = three_moves(tmp_path)
-    store.apply(plan_id)
-
-    def appear(source: Path, destination: Path) -> None:
-        destination.write_text("appeared", encoding="utf-8")
-
-    monkeypatch.setattr(plans, "move_no_replace", failing_on(1, appear))
-
-    with pytest.raises(PlanError, match="undo stopped"):
-        store.undo(plan_id)
-
-    assert (tmp_path / "c.txt").read_text(encoding="utf-8") == "appeared"
-    assert (tmp_path / "Finance" / "c.txt").read_text(encoding="utf-8") == "c.txt"
-    assert store.load(plan_id)["status"] == "undoing"
-
-
-def test_rerun_rollback_ignores_files_appearing_at_finished_destinations(
-    tmp_path: Path, monkeypatch
-) -> None:
-    store = PlanStore(tmp_path)
-    plan_id = three_moves(tmp_path)
-    killed(store, plan_id, "apply", "rename", kill_at=3)
-    real = plans.move_no_replace
-    calls = count(1)
-
-    def crash_after_first_reversal(source: Path, target: Path, linked) -> None:
-        real(source, target, linked)
-        if next(calls) == 1:
-            source.write_text("appeared", encoding="utf-8")
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(plans, "move_no_replace", crash_after_first_reversal)
-    with pytest.raises(KeyboardInterrupt):
-        store.undo(plan_id)
-    monkeypatch.undo()
-
-    assert store.undo(plan_id) == {"id": plan_id, "rolled_back": True}
-    assert (tmp_path / "c.txt").read_text(encoding="utf-8") == "c.txt"
-    assert store.load(plan_id)["status"] == "preview"
