@@ -304,7 +304,7 @@ def test_state_inside_the_organized_tree_is_never_scanned(tmp_path: Path, monkey
     first = create_intelligent_plan(
         tmp_path, VaryingClassifier(), TextExtractor(tmp_path), 0.7, discover_folders=True
     )
-    PlanStore(tmp_path).create(first.decisions, [], 0.7, "jev-test", "skip")
+    PlanStore(tmp_path).create(first.decisions, [], 0.7, "jev-test")
 
     result = create_intelligent_plan(
         tmp_path, VaryingClassifier(), TextExtractor(tmp_path), 0.7, discover_folders=True

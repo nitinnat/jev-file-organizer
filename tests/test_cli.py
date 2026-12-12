@@ -10,6 +10,7 @@ import click
 import httpx2
 import pytest
 from click.testing import _NamedTextIOWrapper
+from rich.console import Console
 from typer.main import get_command
 from typer.testing import CliRunner
 from typesafe_sdk import (
@@ -28,6 +29,7 @@ from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance
 from jev_file_organizer.models import Decision, DecisionStatus, FileEvidence, FolderOption
 from jev_file_organizer.organizer import create_plan
+from jev_file_organizer.plans import PlanStore
 
 runner = CliRunner()
 
@@ -544,3 +546,184 @@ def test_apply_confirms_only_when_stdin_and_stdout_are_terminals(
     assert (root / "invoice.txt").exists() is not moved
     if not moved:
         assert "jfo apply" in normalized(result.stdout)
+
+
+def compact(output: str) -> str:
+    return "".join(click.unstyle(output).replace("│", "").split())
+
+
+def test_preview_shows_every_filename_in_full_at_80_columns(labeled_folder) -> None:
+    root = labeled_folder[0]
+    names = [
+        f"Personal flight confirmation - Lisbon to Boston - 2026-05-14 - {suffix}.txt"
+        for suffix in ("booking ref", "receipt copy", "seat map")
+    ]
+    for name in names:
+        (root / name).write_text("flight", encoding="utf-8")
+
+    result = runner.invoke(app, ["--path", str(root), "--no-discover"], env={"COLUMNS": "80"})
+
+    assert result.exit_code == 0
+    assert "…" not in result.stdout
+    assert all("".join(name.split()) in compact(result.stdout) for name in names)
+
+
+def test_abstentions_show_no_destination_and_save_no_plan(labeled_folder) -> None:
+    root = labeled_folder[0]
+
+    quiet = runner.invoke(app, ["--path", str(root), "-t", "0.96", "--all"])
+    verbose = runner.invoke(app, ["--path", str(root), "-t", "0.96", "--all", "-v"])
+
+    assert quiet.exit_code == verbose.exit_code == 0
+    assert "invoice.txt" in quiet.stdout
+    assert "Finance" not in quiet.stdout
+    assert "(best guess: Finance)" in normalized(verbose.stdout)
+    assert "Nothing to move: 1 files stay where they are." in normalized(quiet.stdout)
+    hidden = runner.invoke(app, ["--path", str(root), "-t", "0.96"])
+    assert "invoice.txt" not in hidden.stdout
+    assert "… 1 more (use --all)" in click.unstyle(hidden.stdout)
+    assert "Plan ID" not in quiet.stdout
+    assert not list(PlanStore(root).directory.glob("*"))
+
+
+def test_no_match_without_a_request_shows_no_confidence(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "loose.txt").write_text("text", encoding="utf-8")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    monkeypatch.setattr(classifier_module, "JevClassifier", lambda *args: FinanceTaxesClassifier())
+
+    result = runner.invoke(app, ["--path", str(tmp_path), "--all"])
+
+    assert result.exit_code == 0
+    assert "no match — text loose.txt" in normalized(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("collision", "expected"),
+    [
+        ("skip", "→ Finance/Taxes (exists — use --collision rename)"),
+        ("rename", "→ Finance/Taxes/invoice (1).txt"),
+    ],
+)
+def test_collision_rows_say_what_happens(labeled_folder, collision: str, expected: str) -> None:
+    root = labeled_folder[0]
+    (root / "Finance" / "Taxes" / "invoice.txt").write_text("older", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["--path", str(root), "--no-discover", "--collision", collision, "-v"]
+    )
+
+    assert result.exit_code == 0
+    assert expected in normalized(result.stdout)
+    assert "destination already exists" not in result.stdout
+
+
+def test_apply_prints_the_plan_once(labeled_folder) -> None:
+    root = labeled_folder[0]
+
+    result = runner.invoke(app, ["--path", str(root), "--apply"])
+
+    lines = click.unstyle(result.stdout).splitlines()
+
+    assert result.exit_code == 0
+    assert sum(line.startswith("│ move") for line in lines) == 1
+    assert "Applied 1 moves" in normalized(result.stdout)
+
+
+@pytest.mark.parametrize(("arguments", "rows"), [([], 50), (["--all"], 56)])
+def test_preview_caps_move_rows_unless_all(
+    labeled_folder, arguments: list[str], rows: int
+) -> None:
+    root = labeled_folder[0]
+    for index in range(55):
+        (root / f"receipt-{index:02}.txt").write_text("receipt", encoding="utf-8")
+
+    result = runner.invoke(app, ["--path", str(root), "--no-discover", *arguments])
+    lines = click.unstyle(result.stdout).splitlines()
+
+    assert result.exit_code == 0
+    assert sum(line.startswith("│ move") for line in lines) == rows
+    assert ("… 6 more (use --all)" in click.unstyle(result.stdout)) is (rows == 50)
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_progress_appears_only_when_stderr_is_a_terminal(
+    labeled_folder, monkeypatch, tty: bool
+) -> None:
+    root = labeled_folder[0]
+    monkeypatch.setattr(cli, "err_console", Console(stderr=True, force_terminal=True))
+    monkeypatch.setattr(
+        _NamedTextIOWrapper, "isatty", lambda self: tty and self.name == "<stderr>"
+    )
+
+    result = runner.invoke(app, ["--path", str(root)])
+
+    assert result.exit_code == 0
+    assert ("1/1 files routed" in click.unstyle(result.stderr)) is tty
+    assert "files routed" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("done", "phase", "text"),
+    [
+        (0, "extract", "Extracting · 0/3 files routed"),
+        (1, "classify", "Asking Jev · 1/3 files routed"),
+        (3, "done", "Finishing · 3/3 files routed"),
+    ],
+)
+def test_progress_names_the_phase_and_counts_routed_files(
+    done: int, phase: str, text: str
+) -> None:
+    assert cli.progress_text(done, 3, phase) == text
+
+
+def test_evaluate_shows_the_predicted_folder_for_low_confidence_files(labeled_folder) -> None:
+    root, manifest, _, classifier = labeled_folder
+    classifier.confidences = {"Finance": 0.75, "Taxes": 0.95}
+    manifest.write_text(json.dumps({"expected": {"invoice.txt": None}}), encoding="utf-8")
+
+    result = runner.invoke(app, ["evaluate", str(root), "-m", str(manifest), "-t", "0.8"])
+
+    assert result.exit_code == 0
+    assert "(best guess: Finance)" in normalized(result.stdout)
+    assert "Plan summary" not in result.stdout
+
+
+def test_cached_filename_only_evidence_stays_labelled(labeled_folder, monkeypatch) -> None:
+    root = labeled_folder[0]
+
+    def unreadable(self, path: Path) -> tuple[str, str]:
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(TextExtractor, "_convert", unreadable)
+
+    first = runner.invoke(app, ["--path", str(root)])
+    second = runner.invoke(app, ["--path", str(root)])
+
+    assert first.exit_code == second.exit_code == 0
+    assert "Extraction cache: 1 hits" in click.unstyle(second.stdout)
+    assert "name only" in second.stdout
+
+
+@pytest.mark.parametrize("collision", ["skip", "rename"])
+def test_saved_plan_matches_the_preview_when_a_destination_fills_before_saving(
+    labeled_folder, monkeypatch, collision: str
+) -> None:
+    root = labeled_folder[0]
+    render = cli.render_plan
+
+    def render_then_occupy(*args) -> None:
+        render(*args)
+        (root / "Finance" / "Taxes" / "invoice.txt").write_text("arrived", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "render_plan", render_then_occupy)
+
+    result = runner.invoke(app, ["--path", str(root), "--collision", collision])
+    [document] = PlanStore(root).documents()
+    [saved] = [item for item in document["decisions"] if item["source"] == "invoice.txt"]
+    monkeypatch.undo()
+    applied = runner.invoke(app, ["apply", document["id"], "--path", str(root)])
+
+    assert result.exit_code == 0
+    assert (saved["status"], saved["destination"]) == ("move", "Finance/Taxes/invoice.txt")
+    assert applied.exit_code == 1
+    assert (root / "invoice.txt").read_text(encoding="utf-8") == "tax invoice"

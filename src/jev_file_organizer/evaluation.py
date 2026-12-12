@@ -187,7 +187,7 @@ def prediction(decision: Decision, root: Path, threshold: float | None) -> str |
     if threshold is None:
         return (
             decision.destination.parent.relative_to(root).as_posix()
-            if decision.status in {DecisionStatus.MOVE, DecisionStatus.MOVED}
+            if decision.status == DecisionStatus.MOVE
             else None
         )
     hops = accepted_hops(decision, root, threshold)

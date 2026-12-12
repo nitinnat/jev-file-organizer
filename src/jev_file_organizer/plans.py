@@ -116,14 +116,12 @@ class PlanStore:
         proposed_folders: list[ProposedFolder],
         threshold: float,
         model: str,
-        collision: str,
     ) -> str:
         fingerprints = [fingerprint(decision.source) for decision in decisions]
         for decision, stamp in zip(decisions, fingerprints, strict=True):
             if stamp is None:
                 decision.status = DecisionStatus.MISSING
                 decision.detail = "file vanished before the plan was saved"
-        resolve_collisions(decisions, collision)
         document = {
             "version": 1,
             "status": "preview",

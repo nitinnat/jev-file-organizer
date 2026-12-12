@@ -67,17 +67,20 @@ This disables new-folder proposals. At every level, files are evaluated against 
 A normal run prints:
 
 - proposed folders, discovery confidence, supporting-file count, and candidate source;
-- one row per file with its status, destination, confidence, and evidence source;
+- a summary of how many files go to each destination and how many stay, and why;
+- one row per move or collision with its status, confidence, evidence (`text`, or `name only` when Jev judged the filename alone), filename, and destination, up to 50 rows; a final line counts the rows not shown, and `--all` shows every file, including those that stay;
 - the saved plan ID, elapsed time, approval count, and extraction-cache statistics.
+
+Files that stay show no destination. With `--verbose`, they show Jev's best guess, and every row shows its route and confidences. When no file qualifies, JFO prints `Nothing to move` and saves no plan. In a terminal, a progress line on standard error names the current phase (extracting, asking Jev) and counts files whose routing is complete, such as `Asking Jev · 7/40 files routed`.
 
 Common statuses are:
 
 | Status | Meaning |
 | --- | --- |
 | `move` | The best destination cleared the confidence threshold. |
-| `low_confidence` | Jev suggested a folder, but the score was too low to move the file. |
-| `no_match` | No supplied or discovered folder was a suitable destination. |
-| `collision` | The destination already contains the same filename and the collision policy prevented a move. |
+| `low conf` | Jev suggested a folder, but the score was too low to move the file. |
+| `no match` | No supplied or discovered folder was a suitable destination. Confidence shows `—` when Jev was not asked. |
+| `collision` | The destination already contains the same filename; preview again with `--collision rename` to move it under a numbered name. |
 | `missing` | The file disappeared between the scan and saving the plan. |
 
 Files that do not qualify remain where they are. The preview itself does not create folders or move files.
@@ -205,6 +208,7 @@ This is a read-only audit and does not call Jev. It shows the evidence that prod
 | `--refresh-cache` | Re-extract files and replace matching cache entries. |
 | `--collision skip\|rename` | Skip occupied destinations or choose a safe alternate name. |
 | `--include-hidden` | Include hidden files and folders. |
+| `--all` | Show every file in the preview, not only the first 50 moves. |
 | `--concurrency N` | Send up to N Jev requests in parallel, from 1 to 16 (default 4). Lower it if Jev rate-limits you. |
 | `--apply`, `-y, --yes` | Move files after the preview; `--yes` skips the terminal prompt. |
 | `-v, --verbose` | Show extraction and Jev request diagnostics and full tracebacks. |
@@ -259,7 +263,7 @@ jfo doctor
 
 - **Missing API key:** run `jfo configure` or export `TYPESAFE_API_KEY`.
 - **Jev request failed:** JFO prints the server's status and reason on standard error. A `401` means the key is wrong; run `jfo configure` or check `TYPESAFE_API_KEY`. When the server reports an unknown model or model not found, JFO also asks you to check `--model`; other `400` errors, such as a context limit, are about the request itself. Add `-v` for the full traceback.
-- **A file stays in place:** check its preview status. `low_confidence` and `no_match` are intentional abstentions.
+- **A file stays in place:** check its preview status with `--all`. `low conf` and `no match` are intentional abstentions; add `--verbose` to see Jev's best guess.
 - **A folder is not proposed:** lower neither the hard safety floor nor support requirements casually; first inspect `jfo candidates`, add a clear `.jfo.toml` candidate or rule, or supply the folder with `-f`.
 - **Stale extracted evidence:** run with `--refresh-cache`.
 - **Destination already exists:** choose `--collision rename`, or resolve the conflicting file yourself and preview again.
