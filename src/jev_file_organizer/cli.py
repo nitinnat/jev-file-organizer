@@ -518,7 +518,8 @@ def list_plans(path: PlanPath = Path("."), verbose: Verbose = False) -> None:
         console.print(f"No saved plans for {root}.")
         return
     table = Table(title="Plans", header_style="bold cyan")
-    for column in ("Plan ID", "Created", "Status"):
+    table.add_column("Plan ID", no_wrap=True, min_width=22)
+    for column in ("Created", "Status"):
         table.add_column(column)
     table.add_column("Moves", justify="right")
     for document in documents:
@@ -735,7 +736,8 @@ def run(
         )
         console.print(
             f"No files to organize in {escape(str(root))}."
-            + (" (hidden files are skipped; use --include-hidden)" if hidden else "")
+            + (" (hidden files are skipped; use --include-hidden)" if hidden else ""),
+            soft_wrap=True,
         )
         return
     resolve_collisions(result.decisions, collision)
@@ -759,6 +761,7 @@ def run(
                 "Interrupted: the plan was saved as a preview; run "
                 f"jfo apply {plan_id}{path_option(root)} to apply it.",
                 markup=False,
+                soft_wrap=True,
             )
             raise typer.Exit(130) from None
     if should_apply:
@@ -809,7 +812,7 @@ def interrupted(store: PlanStore, plan_id: str | None) -> None:
             "applied": f"Interrupted after the plan was applied; use {undo} to reverse it.",
             "undone": "Interrupted: undo had completed.",
         }.get(document["status"], f"Interrupted: run {undo} to recover.")
-    err_console.print(message, markup=False)
+    err_console.print(message, markup=False, soft_wrap=True)
     raise typer.Exit(130)
 
 
