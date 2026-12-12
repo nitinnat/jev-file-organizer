@@ -90,9 +90,9 @@ Apply exactly the plan you reviewed:
 jfo apply <plan-id>
 ```
 
-Before moving anything, JFO validates the source fingerprints, destinations, and approved folder set saved in the plan. If the tree changed after preview, it refuses unsafe work. It also refuses plans with two moves to the same destination (ignoring letter case) or with paths inside `.git`, `.jfo`, `.venv`, or `__pycache__`. Moves never replace an existing file.
+Before moving anything, JFO validates the source fingerprints, destinations, and approved folder set saved in the plan. If the tree changed after preview, it refuses unsafe work. It also refuses plans with two moves to the same destination or with paths inside `.git`, `.jfo`, `.venv`, or `__pycache__`. Moves never replace an existing file; on a case-insensitive volume, two destinations that differ only in letter case make apply fail safely and roll back.
 
-If apply fails or is interrupted, including by Ctrl-C, JFO moves every file back and returns the plan to `preview`. JFO records each completed step in a journal next to the plan, so a crash or hard kill can be recovered: the next `jfo apply <plan-id>` rolls the plan back and then applies it, and `jfo undo <plan-id>` rolls it back and stops.
+If apply fails or is interrupted, including by Ctrl-C, JFO moves every file back and returns the plan to `preview`. JFO records each completed step in a journal next to the plan, so a crash or hard kill can be recovered: the next `jfo apply <plan-id>` rolls the plan back and then applies it, and `jfo undo` rolls it back and reports that the plan is a preview again. Until then, `jfo` refuses to create a new plan for that folder.
 
 Undo the latest applied plan:
 

@@ -5,20 +5,22 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TextIO
 
 from .models import Decision, DecisionStatus, ProposedFolder
 from .scanner import IGNORED_DIRECTORIES
-from .state import plan_directory, private_directory, write_private
+from .state import plan_directory, private_directory, sync, sync_directory, write_private
 
 logger = logging.getLogger(__name__)
 
 PLAN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 COMPOUND_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")
 LINK_UNSUPPORTED = {errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK}
+INTERRUPTED = {"applying", "undoing"}
 APPLY_REFUSALS = {
     "applied": "is already applied; use jfo undo {id} to reverse it",
     "undoing": "was interrupted while undoing; run jfo undo {id} to finish",
@@ -28,6 +30,41 @@ APPLY_REFUSALS = {
 
 class PlanError(RuntimeError):
     pass
+
+
+class Journal:
+    def __init__(self, stream: TextIO) -> None:
+        self.stream = stream
+
+    def record(self, *entry: str | None) -> None:
+        self.stream.write(json.dumps(entry) + "\n")
+        self.stream.flush()
+        sync(self.stream.fileno())
+
+    def step(self, source: Path | None, target: Path) -> None:
+        def record(kind: str) -> None:
+            self.record(kind, source and str(source), str(target))
+
+        record("begin")
+        try:
+            if source is None:
+                target.mkdir()
+            else:
+                move_no_replace(source, target, record)
+        except FileExistsError:
+            record("abort")
+            raise
+        record("done")
+
+
+@contextmanager
+def open_journal(path: Path, kind: str | None = None) -> Iterator[Journal]:
+    with open(path, "w" if kind else "a", encoding="utf-8") as stream:
+        journal = Journal(stream)
+        if kind:
+            journal.record(kind)
+            sync_directory(path.parent)
+        yield journal
 
 
 class PlanStore:
@@ -75,8 +112,19 @@ class PlanStore:
         }
         with self._locked():
             now = datetime.now(UTC)
-            plan_id = f"{now:%Y%m%d-%H%M%S}-{now.microsecond:06x}"
-            self._write(plan_id, {"id": plan_id, "created_at": now.isoformat(), **document})
+            while True:
+                plan_id = f"{now:%Y%m%d-%H%M%S}-{now.microsecond:06x}"
+                try:
+                    write_private(
+                        self.directory / f"{plan_id}.json",
+                        json.dumps(
+                            {"id": plan_id, "created_at": now.isoformat(), **document}, indent=2
+                        ),
+                        exclusive=True,
+                    )
+                    break
+                except FileExistsError:
+                    now += timedelta(microseconds=1)
             self._prune()
         logger.info("[PLAN] created id=%s decisions=%d", plan_id, len(decisions))
         return plan_id
@@ -90,24 +138,18 @@ class PlanStore:
                 raise PlanError(f"plan {plan_id} {refusal.format(id=plan_id)}")
             self._validate_apply(document)
 
-            with open(self._journal(plan_id), "w", encoding="utf-8") as journal:
-                self._transition(plan_id, document, "applying")
+            with open_journal(self._journal(plan_id), "apply") as journal:
                 try:
+                    self._transition(plan_id, document, "applying")
                     for source, target in self._steps(document):
-                        if source is None:
-                            target.mkdir()
-                        else:
-                            move_no_replace(source, target)
-                        journal.write(json.dumps([source and str(source), str(target)]) + "\n")
-                        journal.flush()
-                        os.fsync(journal.fileno())
+                        journal.step(source, target)
                         logger.info("[PLAN_APPLY] source=%s target=%s", source, target)
+                    self._transition(plan_id, document, "applied")
                 except BaseException as error:
                     self._roll_back(plan_id, document)
                     if isinstance(error, OSError):
                         raise PlanError(f"apply failed and was rolled back: {error}") from error
                     raise
-            self._transition(plan_id, document, "applied")
             self._journal(plan_id).unlink()
         return {
             "moves": len(planned_moves(document)),
@@ -121,8 +163,10 @@ class PlanStore:
             document = self.load(plan_id)
             if document["status"] == "applying":
                 self._roll_back(plan_id, document)
+                return {"id": plan_id, "rolled_back": True}
             if document["status"] not in {"applied", "undoing"}:
                 raise PlanError(f"plan {plan_id} is {document['status']}, not applied")
+            settle(self._records(plan_id))
             moves = [
                 (self._resolve(move["source"]), self._resolve(move["destination"]), move)
                 for move in planned_moves(document)
@@ -130,21 +174,24 @@ class PlanStore:
             for source, destination, move in moves:
                 check_undo(source, destination, move["fingerprint"])
 
-            self._transition(plan_id, document, "undoing")
-            try:
-                for source, destination, _ in reversed(moves):
-                    move_back(source, destination)
-                    logger.info("[PLAN_UNDO] restored %s", source)
-            except OSError as error:
-                raise PlanError(
-                    f"undo stopped: {error}; fix it, then run jfo undo {plan_id} to finish"
-                ) from error
+            with open_journal(self._journal(plan_id), "undo") as journal:
+                self._transition(plan_id, document, "undoing")
+                try:
+                    for source, destination, _ in reversed(moves):
+                        if not source.exists():
+                            journal.step(destination, source)
+                            logger.info("[PLAN_UNDO] restored %s", source)
+                except OSError as error:
+                    raise PlanError(
+                        f"undo stopped: {error}; fix it, then run jfo undo {plan_id} to finish"
+                    ) from error
             removed = 0
             for relative in reversed(planned_folders(document)):
                 if (folder := self._resolve(relative)).is_dir() and not any(folder.iterdir()):
                     folder.rmdir()
                     removed += 1
             self._transition(plan_id, document, "undone")
+            self._journal(plan_id).unlink()
         return {"moves": len(moves), "folders": removed, "id": plan_id}
 
     def load(self, plan_id: str) -> dict[str, object]:
@@ -158,23 +205,39 @@ class PlanStore:
             raise PlanError(f"plan file does not match id: {plan_id}")
         if document.get("root") != str(self.root) or document.get("root_id") != self._root_id():
             raise PlanError("plan belongs to a different root folder")
+        document["status"] = self._status(plan_id, document)
         return document
 
     def documents(self) -> Iterator[dict[str, object]]:
         for path in self._paths():
             try:
-                yield read_plan(path)
+                document = read_plan(path)
             except PlanError as error:
                 logger.warning("[PLAN] skipped %s", error)
+                continue
+            document["status"] = self._status(path.stem, document)
+            yield document
 
     def latest(self) -> str:
         for document in self.documents():
-            if document.get("status") in {"applied", "undoing"}:
+            if document["status"] in {"applying", "applied", "undoing"}:
                 return str(document["id"])
         raise PlanError(
             f"no applied plans found for {self.root}; plans are keyed by the folder's "
             "absolute path, so run from its original location if it moved"
         )
+
+    def interrupted(self) -> dict[str, object] | None:
+        return next((doc for doc in self.documents() if doc["status"] in INTERRUPTED), None)
+
+    def _status(self, plan_id: str, document: dict[str, object]) -> str:
+        status = document.get("status")
+        kind = journal_kind(self._journal(plan_id))
+        if kind == "apply" and status in {"preview", "applying"}:
+            return "applying"
+        if kind == "undo" and status in {"applied", "undoing"}:
+            return "undoing"
+        return status
 
     def _validate_apply(self, document: dict[str, object]) -> None:
         folders: set[Path] = set()
@@ -185,16 +248,16 @@ class PlanStore:
                 raise stale(f"parent folder is missing: {folder.parent}")
             folders.add(folder)
         moves = planned_moves(document)
-        sources = {str(self._resolve(move["source"])).casefold() for move in moves}
-        destinations: set[str] = set()
+        sources = {self._resolve(move["source"]) for move in moves}
+        destinations: set[Path] = set()
         for move in moves:
             source = self._resolve(move["source"])
             destination = self._resolve(move["destination"])
-            if (key := str(destination).casefold()) in destinations:
+            if destination in destinations:
                 raise PlanError(f"plan has duplicate destination: {destination}")
-            if key in sources:
+            if destination in sources:
                 raise PlanError(f"plan moves a file onto another planned source: {destination}")
-            destinations.add(key)
+            destinations.add(destination)
             if not source.is_file():
                 raise stale(f"source is missing: {source}")
             if fingerprint(source) != move["fingerprint"]:
@@ -205,25 +268,41 @@ class PlanStore:
                 raise stale(f"destination folder is missing: {destination.parent}")
 
     def _roll_back(self, plan_id: str, document: dict[str, object]) -> None:
-        journal = self._journal(plan_id)
-        done = journal.read_text(encoding="utf-8").count("\n") if journal.exists() else 0
-        steps = self._steps(document)
-        if done < len(steps) and started(*steps[done]):
-            done += 1
-        logger.warning("[PLAN_ROLLBACK] id=%s reversing %d step(s)", plan_id, done)
+        records = self._records(plan_id)
+        settle(records)
+        logged = {tuple(entry) for entry in records}
+        logger.warning("[PLAN_ROLLBACK] id=%s records=%d", plan_id, len(records))
         try:
-            for source, target in reversed(steps[:done]):
-                if source is not None:
-                    move_back(source, target)
-                elif target.is_dir() and not any(target.iterdir()):
-                    target.rmdir()
+            with open_journal(self._journal(plan_id)) as journal:
+                for source, target in reversed(self._steps(document)):
+                    key = (source and str(source), str(target))
+                    if ("begin", *key) not in logged or ("abort", *key) in logged:
+                        continue
+                    if source is None:
+                        if target.is_dir() and not any(target.iterdir()):
+                            target.rmdir()
+                    elif not source.exists():
+                        if target.exists():
+                            journal.step(target, source)
+                    elif target.exists() and ("done", *key) in logged:
+                        raise PlanError(f"cannot roll back; original path now exists: {source}")
         except OSError as error:
             raise PlanError(
                 f"rollback of plan {plan_id} stopped: {error}; fix it, then run "
-                f"jfo apply {plan_id} or jfo undo {plan_id} to finish the rollback"
+                f"jfo undo {plan_id} to finish the rollback"
             ) from error
+        self._journal(plan_id).unlink()
+        sync_directory(self.directory)
         self._transition(plan_id, document, "preview")
-        journal.unlink(missing_ok=True)
+
+    def _records(self, plan_id: str) -> list[list[str | None]]:
+        journal = self._journal(plan_id)
+        if not journal.exists():
+            return []
+        data = journal.read_bytes()
+        complete = data[: data.rfind(b"\n") + 1]
+        os.truncate(journal, len(complete))
+        return [json.loads(line) for line in complete.splitlines()]
 
     def _steps(self, document: dict[str, object]) -> list[tuple[Path | None, Path]]:
         return [(None, self._resolve(folder)) for folder in planned_folders(document)] + [
@@ -247,7 +326,7 @@ class PlanStore:
     def _transition(self, plan_id: str, document: dict[str, object], status: str) -> None:
         document["status"] = status
         document[f"{status}_at"] = datetime.now(UTC).isoformat()
-        self._write(plan_id, document)
+        write_private(self.directory / f"{plan_id}.json", json.dumps(document, indent=2))
 
     def _serialize_decision(self, decision: Decision, stamp: str | None) -> dict[str, object]:
         return {
@@ -289,16 +368,16 @@ class PlanStore:
             reverse=True,
         )
 
-    def _write(self, plan_id: str, document: dict[str, object]) -> None:
-        write_private(self.directory / f"{plan_id}.json", json.dumps(document, indent=2))
-
     def _prune(self, keep: int = 20) -> None:
-        for path in self._paths()[keep:]:
+        for index, path in enumerate(self._paths()):
             try:
-                status = read_plan(path).get("status")
+                document = read_plan(path)
             except PlanError:
                 continue
-            if status in {"preview", "undone"}:
+            status = self._status(path.stem, document)
+            if status not in INTERRUPTED:
+                self._journal(path.stem).unlink(missing_ok=True)
+            if index >= keep and status in {"preview", "undone"}:
                 path.unlink()
 
 
@@ -307,6 +386,13 @@ def read_plan(path: Path) -> dict[str, object]:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise PlanError(f"unreadable plan file {path.name}: {error}") from error
+
+
+def journal_kind(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    header, newline, _ = path.read_bytes().partition(b"\n")
+    return json.loads(header)[0] if newline else None
 
 
 def planned_folders(document: dict[str, object]) -> list[str]:
@@ -323,46 +409,45 @@ def stale(reason: str) -> PlanError:
     return PlanError(f"plan is stale; {reason}; run jfo to create a fresh plan")
 
 
-def started(source: Path | None, target: Path) -> bool:
-    return target.exists() and (
-        source is None or not source.exists() or os.path.samefile(source, target)
-    )
+def settle(records: list[list[str | None]]) -> None:
+    begun = [index for index, entry in enumerate(records) if entry[0] == "begin"]
+    if not begun:
+        return
+    _, source, target = records[begun[-1]]
+    kinds = {entry[0] for entry in records[begun[-1] :]}
+    if source is None or kinds & {"done", "abort"}:
+        return
+    source, target = Path(source), Path(target)
+    if (
+        source.exists()
+        and target.exists()
+        and ("placeholder" in kinds or os.path.samefile(source, target))
+    ):
+        target.unlink()
 
 
 def check_undo(source: Path, destination: Path, expected: str) -> None:
-    if source.exists() and destination.exists() and os.path.samefile(source, destination):
+    if source.exists() and not destination.exists():
         return
-    if source.exists() and destination.exists():
+    if source.exists():
         raise PlanError(f"cannot undo; original path now exists: {source}")
-    if not source.exists() and not destination.is_file():
+    if not destination.is_file():
         raise PlanError(f"cannot undo; moved file is missing: {destination}")
     if not source.parent.is_dir():
         raise PlanError(f"cannot undo; original folder is missing: {source.parent}")
-    if fingerprint(source if source.exists() else destination) != expected:
+    if fingerprint(destination) != expected:
         raise PlanError(f"cannot undo; moved file changed: {destination}")
 
 
-def move_back(source: Path, destination: Path) -> None:
-    if source.exists() and destination.exists() and os.path.samefile(source, destination):
-        destination.unlink()
-    elif destination.exists():
-        move_no_replace(destination, source)
-
-
-def move_no_replace(source: Path, destination: Path) -> None:
+def move_no_replace(source: Path, target: Path, record: Callable[[str], None]) -> None:
     try:
-        os.link(source, destination, follow_symlinks=False)
+        os.link(source, target, follow_symlinks=False)
     except OSError as error:
         if error.errno not in LINK_UNSUPPORTED:
             raise
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
-        os.close(os.open(destination, flags, 0o600))
-        try:
-            shutil.move(source, destination)
-        except BaseException:
-            if source.exists():
-                destination.unlink()
-            raise
+        record("placeholder")
+        os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
+        shutil.move(source, target)
     else:
         os.unlink(source)
 
@@ -381,23 +466,23 @@ def numbered(path: Path, counter: int) -> Path:
         path.suffix,
     )
     stem = path.name[: len(path.name) - len(suffix)]
-    return path.with_name(f"{stem} ({counter}){path.name[len(stem):]}")
+    return path.with_name(f"{stem} ({counter}){path.name[len(stem) :]}")
 
 
 def resolve_collisions(decisions: list[Decision], collision: str) -> None:
-    reserved: set[str] = set()
+    reserved: set[Path] = set()
     for decision in decisions:
         if decision.status != DecisionStatus.MOVE or decision.destination is None:
             continue
         destination = decision.destination
-        if destination.exists() or str(destination).casefold() in reserved:
+        if destination.exists() or destination in reserved:
             if collision == "skip":
                 decision.status = DecisionStatus.COLLISION
                 decision.detail = "destination already exists"
                 continue
             counter = 1
-            while destination.exists() or str(destination).casefold() in reserved:
+            while destination.exists() or destination in reserved:
                 destination = numbered(decision.destination, counter)
                 counter += 1
             decision.destination = destination
-        reserved.add(str(destination).casefold())
+        reserved.add(destination)

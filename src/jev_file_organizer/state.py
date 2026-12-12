@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import os
 import tempfile
@@ -6,6 +7,8 @@ from pathlib import Path
 from platformdirs import user_cache_path, user_state_path
 
 from .config import APP_NAME, config_path
+
+FULL_FSYNC = getattr(fcntl, "F_FULLFSYNC", None)
 
 
 def cache_home() -> Path:
@@ -43,9 +46,36 @@ def private_directory(path: Path) -> None:
         directory.mkdir(mode=0o700, exist_ok=True)
 
 
-def write_private(path: Path, text: str) -> None:
+def write_private(path: Path, text: str, exclusive: bool = False) -> None:
     private_directory(path.parent)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
         stream.write(text)
-    os.replace(temporary, path)
+        stream.flush()
+        sync(stream.fileno())
+    if exclusive:
+        try:
+            os.link(temporary, path)
+        finally:
+            os.unlink(temporary)
+    else:
+        os.replace(temporary, path)
+    sync_directory(path.parent)
+
+
+def sync(descriptor: int) -> None:
+    if FULL_FSYNC is None:
+        os.fsync(descriptor)
+        return
+    try:
+        fcntl.fcntl(descriptor, FULL_FSYNC)
+    except OSError:
+        os.fsync(descriptor)
+
+
+def sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        sync(descriptor)
+    finally:
+        os.close(descriptor)

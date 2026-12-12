@@ -466,6 +466,12 @@ def undo_saved(
         result = plan_store(validated_root(path)).undo(plan_id)
     except PlanError as error:
         plan_error(error)
+    if result.get("rolled_back"):
+        console.print(
+            f"[green]Rolled back the interrupted apply of plan {result['id']}; "
+            "it is a preview again.[/green]"
+        )
+        return
     console.print(
         f"[green]Undid plan {result['id']}:[/green] {result['moves']} moves, "
         f"{result['folders']} empty folders removed."
@@ -636,6 +642,14 @@ def run(
 
     root = validated_root(path)
     validate_threshold(threshold)
+    store = plan_store(root)
+    if interrupted := store.interrupted():
+        plan_error(
+            PlanError(
+                f"plan {interrupted['id']} was interrupted while {interrupted['status']}; "
+                f"run jfo undo {interrupted['id']} to recover it first"
+            )
+        )
     api_key = require_api_key()
     privacy = privacy_policy(root)
     classifier = JevClassifier(api_key, model, privacy, concurrency)
@@ -677,7 +691,6 @@ def run(
         err_console.print(
             f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"
         )
-    store = plan_store(root)
     plan_id = store.create(
         result.decisions,
         result.proposed_folders,

@@ -180,7 +180,7 @@ Context and rules inherit from ancestor folders. A child folder can add more spe
 
 ## Safety and privacy
 
-JFO changes files only after an explicit apply operation. A saved plan contains source fingerprints, approved folders, destinations, confidence values, and Jev request IDs. Before moving anything, JFO verifies that every source and destination still matches the preview. Moves never replace an existing file. If apply fails or is interrupted, including by Ctrl-C, JFO moves everything back; after a crash or hard kill, the next `jfo apply` or `jfo undo` of that plan finishes the rollback first. Only one JFO process at a time can change a folder's plans.
+JFO changes files only after an explicit apply operation. A saved plan contains source fingerprints, approved folders, destinations, confidence values, and Jev request IDs. Before moving anything, JFO verifies that every source and destination still matches the preview. Moves never replace an existing file. If apply fails or is interrupted, including by Ctrl-C, JFO moves everything back; after a crash or hard kill, the next `jfo apply` or `jfo undo` of that plan finishes the rollback first, and `jfo` refuses to create a new plan until you do. Only one JFO process at a time can change a folder's plans.
 
 Undo is refused if a moved file changed, its original path is occupied, or its original folder is gone. An interrupted undo resumes where it stopped when you run `jfo undo` again. JFO is not a backup; important data should still be backed up independently.
 
