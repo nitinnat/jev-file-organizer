@@ -10,8 +10,10 @@ from typer.testing import CliRunner
 import jev_file_organizer.classifier as classifier_module
 import jev_file_organizer.cli as cli
 from jev_file_organizer.cli import app
+from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance
 from jev_file_organizer.models import Decision, DecisionStatus, FileEvidence, FolderOption
+from jev_file_organizer.organizer import create_plan
 
 runner = CliRunner()
 
@@ -101,6 +103,9 @@ def test_evaluation_threshold_parser_includes_selected_threshold() -> None:
 class FinanceTaxesClassifier:
     cache_namespace = "finance-taxes"
 
+    def __init__(self) -> None:
+        self.confidences = {"Finance": 0.95, "Taxes": 0.75}
+
     def classify(
         self,
         parent: Path,
@@ -110,14 +115,14 @@ class FinanceTaxesClassifier:
         guidance: FolderGuidance,
     ) -> list[Decision]:
         option = destinations[0]
-        confidence = 0.95 if option.path.name == "Finance" else 0.75
+        confidence = self.confidences[option.path.name]
         return [
             Decision(
                 item.path,
                 option.path / item.path.name,
                 "folder_0",
                 confidence,
-                DecisionStatus.MOVE,
+                DecisionStatus.MOVE if confidence >= threshold else DecisionStatus.LOW_CONFIDENCE,
                 item.extraction,
             )
             for item in evidence
@@ -128,19 +133,22 @@ class FinanceTaxesClassifier:
 
 
 @pytest.fixture
-def labeled_folder(tmp_path: Path, monkeypatch) -> tuple[Path, Path, list[tuple]]:
+def labeled_folder(
+    tmp_path: Path, monkeypatch
+) -> tuple[Path, Path, list[tuple], FinanceTaxesClassifier]:
     root = tmp_path / "sample"
     (root / "Finance" / "Taxes").mkdir(parents=True)
     (root / "invoice.txt").write_text("tax invoice", encoding="utf-8")
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
     created = []
+    classifier = FinanceTaxesClassifier()
 
     def build(*args) -> FinanceTaxesClassifier:
         created.append(args)
-        return FinanceTaxesClassifier()
+        return classifier
 
     monkeypatch.setattr(classifier_module, "JevClassifier", build)
-    return root, tmp_path / "manifest.json", created
+    return root, tmp_path / "manifest.json", created, classifier
 
 
 @pytest.mark.parametrize(
@@ -155,7 +163,7 @@ def labeled_folder(tmp_path: Path, monkeypatch) -> tuple[Path, Path, list[tuple]
 def test_evaluate_rejects_bad_manifest_before_classifying(
     labeled_folder, contents: str | None, message: str
 ) -> None:
-    root, manifest, created = labeled_folder
+    root, manifest, created, _ = labeled_folder
     if contents is not None:
         manifest.write_text(contents, encoding="utf-8")
 
@@ -167,7 +175,7 @@ def test_evaluate_rejects_bad_manifest_before_classifying(
 
 
 def test_evaluate_scores_partial_routes_and_records_run(labeled_folder) -> None:
-    root, manifest, _ = labeled_folder
+    root, manifest, _, _ = labeled_folder
     manifest.write_text(json.dumps({"expected": {"invoice.txt": "Finance/"}}), encoding="utf-8")
     report = manifest.parent / "report.json"
     arguments = [
@@ -201,3 +209,43 @@ def test_evaluate_scores_partial_routes_and_records_run(labeled_folder) -> None:
         2,
         True,
     )
+
+
+@pytest.mark.parametrize(
+    ("finance", "taxes", "status", "destination", "confidence"),
+    [
+        (0.95, 0.75, "move", "Finance/invoice.txt", 0.95),
+        (0.75, 0.95, "low_confidence", "Finance/invoice.txt", 0.75),
+    ],
+)
+def test_evaluate_report_decision_matches_a_real_run_at_threshold(
+    labeled_folder,
+    finance: float,
+    taxes: float,
+    status: str,
+    destination: str,
+    confidence: float,
+) -> None:
+    root, manifest, _, classifier = labeled_folder
+    classifier.confidences = {"Finance": finance, "Taxes": taxes}
+    manifest.write_text(json.dumps({"expected": {"invoice.txt": None}}), encoding="utf-8")
+    report = manifest.parent / "report.json"
+
+    result = runner.invoke(
+        app, ["evaluate", str(root), "-m", str(manifest), "-t", "0.8", "--report", str(report)]
+    )
+    reported = json.loads(report.read_text(encoding="utf-8"))["decisions"][0]
+    real = create_plan(root, classifier, TextExtractor(cache_enabled=False), 0.8)[0][0]
+
+    assert result.exit_code == 0
+    assert (reported["status"], reported["destination"], reported["confidence"]) == (
+        status,
+        destination,
+        confidence,
+    )
+    assert (real.status.value, str(real.destination.relative_to(root)), real.confidence) == (
+        status,
+        destination,
+        confidence,
+    )
+    assert reported["detail"] == f"Finance ({confidence:.2f})"

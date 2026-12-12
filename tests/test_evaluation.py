@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
 
-from jev_file_organizer.evaluation import analyze, evaluate, write_report
+import pytest
+
+from jev_file_organizer.evaluation import analyze, evaluate, load_manifest, write_report
 from jev_file_organizer.models import Decision, DecisionStatus
 
 
@@ -101,3 +103,20 @@ def test_analysis_calibrates_thresholds_and_confidence_bands(tmp_path: Path) -> 
     assert payload["analysis"]["recommended_threshold"] == 0.8
     assert payload["analysis"]["actions"]["correct_abstention"] == 1
 
+
+
+@pytest.mark.parametrize("destination", ["", "./", "/tmp", "../outside", "invoice.txt"])
+def test_manifest_rejects_destinations_outside_root_folders(
+    tmp_path: Path, destination: str
+) -> None:
+    root = tmp_path / "sample"
+    root.mkdir()
+    (tmp_path / "outside").mkdir()
+    (root / "invoice.txt").write_text("invoice", encoding="utf-8")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps({"expected": {"invoice.txt": destination}}), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="destination is missing or unsafe"):
+        load_manifest(manifest, root, {"invoice.txt"})

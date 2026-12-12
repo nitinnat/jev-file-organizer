@@ -59,11 +59,12 @@ def load_manifest(path: Path, root: Path, sources: set[str]) -> dict[str, str | 
         for source, destination in labels.items()
     }
     for source, destination in expected.items():
-        relative = Path(source)
-        if relative.is_absolute() or ".." in relative.parts or not (root / relative).is_file():
+        if not is_contained(source) or not (root / source).is_file():
             raise ValueError(f"manifest source is missing or unsafe: {source}")
-        if destination is not None and not (root / destination).is_dir():
-            raise ValueError(f"manifest destination is missing: {destination}")
+        if destination is not None and (
+            not is_contained(destination) or not (root / destination).is_dir()
+        ):
+            raise ValueError(f"manifest destination is missing or unsafe: {destination}")
     extra = sorted(sources - expected.keys())
     missing = sorted(expected.keys() - sources)
     if extra or missing:
@@ -74,6 +75,11 @@ def load_manifest(path: Path, root: Path, sources: set[str]) -> dict[str, str | 
             details.append(f"not_scanned={missing}")
         raise ValueError("manifest does not match the evaluated files: " + ", ".join(details))
     return expected
+
+
+def is_contained(relative: str) -> bool:
+    path = PurePosixPath(relative)
+    return bool(path.parts) and not path.is_absolute() and ".." not in path.parts
 
 
 def evaluate(

@@ -13,6 +13,7 @@ from .models import (
     Decision,
     DecisionStatus,
     FileEvidence,
+    FolderBatch,
     FolderOption,
     ProposedFolder,
 )
@@ -88,25 +89,19 @@ def create_intelligent_plan(
     source_order: list[Path] = []
     routes: dict[Path, list[tuple[str, float]]] = {}
     privacy = privacy or PrivacyPolicy()
-    excluded_files: list[Path] = []
     try:
-        batches = scan(
+        batches, excluded_files = select_batches(
             root,
+            privacy,
             include_hidden=include_hidden,
             include_without_destinations=discover_folders or bool(requested_folders),
         )
         pending: dict[Path, list[FileEvidence]] = {}
         destinations = {batch.parent: batch.destinations for batch in batches}
         for batch in batches:
-            included = []
-            for path in batch.files:
-                if privacy.excludes(root, path):
-                    excluded_files.append(path)
-                else:
-                    included.append(path)
-            if included:
-                pending[batch.parent] = [extractor.extract(path) for path in included]
-                source_order.extend(included)
+            if batch.files:
+                pending[batch.parent] = [extractor.extract(path) for path in batch.files]
+                source_order.extend(batch.files)
 
         # claim: 2026-10-03-complete-hierarchical-routing
         while pending:
@@ -234,9 +229,7 @@ def create_intelligent_plan(
     for decision in decisions:
         if hops := routes.get(decision.source):
             decision.hops = hops
-            decision.detail = " → ".join(
-                f"{folder} ({confidence:.2f})" for folder, confidence in hops
-            )
+            decision.detail = format_route(hops)
 
     return PlanningResult(
         decisions=decisions,
@@ -244,6 +237,30 @@ def create_intelligent_plan(
         latency_seconds=time.perf_counter() - started,
         excluded_files=excluded_files,
     )
+
+
+def select_batches(
+    root: Path,
+    privacy: PrivacyPolicy,
+    include_hidden: bool = False,
+    include_without_destinations: bool = False,
+) -> tuple[list[FolderBatch], list[Path]]:
+    batches = []
+    excluded: list[Path] = []
+    for batch in scan(
+        root,
+        include_hidden=include_hidden,
+        include_without_destinations=include_without_destinations,
+    ):
+        included = []
+        for path in batch.files:
+            (excluded if privacy.excludes(root, path) else included).append(path)
+        batches.append(FolderBatch(batch.parent, tuple(included), batch.destinations))
+    return batches, excluded
+
+
+def format_route(hops: list[tuple[str, float]]) -> str:
+    return " → ".join(f"{folder} ({confidence:.2f})" for folder, confidence in hops)
 
 
 # claim: 2026-10-03-stable-classification-cache

@@ -2,6 +2,7 @@ import logging
 import os
 import shutil
 import sys
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -378,14 +379,12 @@ def evaluate_command(
     verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
 ) -> None:
     """Measure Jev decisions against a labeled manifest without moving files."""
-    from datetime import UTC, datetime
-
     from typesafe_sdk import TypeSafeAPIError
 
     from .classifier import JevClassifier
     from .evaluation import accepted_hops, analyze, evaluate, load_manifest, write_report
     from .extraction import TextExtractor
-    from .organizer import create_plan
+    from .organizer import create_plan, format_route, select_batches
 
     configure_logging(verbose)
     root = validated_root(path)
@@ -400,9 +399,8 @@ def evaluate_command(
             root,
             {
                 str(source.relative_to(root))
-                for batch in scan(root)
+                for batch in select_batches(root, privacy)[0]
                 for source in batch.files
-                if not privacy.excludes(root, source)
             },
         )
     except ValueError as error:
@@ -429,14 +427,13 @@ def evaluate_command(
     )
     metrics = evaluate(root, decisions, expected, latency, threshold)
     for decision in decisions:
-        if decision.destination is None:
-            continue
-        if hops := accepted_hops(decision, root, threshold):
-            decision.status = DecisionStatus.MOVE
-            decision.destination = root / hops[-1][0] / decision.source.name
-            decision.confidence = min(confidence for _, confidence in hops)
-        else:
-            decision.status = DecisionStatus.LOW_CONFIDENCE
+        accepted = accepted_hops(decision, root, threshold)
+        if route := accepted or decision.hops[:1]:
+            decision.hops = route
+            decision.destination = root / route[-1][0] / decision.source.name
+            decision.confidence = min(confidence for _, confidence in route)
+            decision.status = DecisionStatus.MOVE if accepted else DecisionStatus.LOW_CONFIDENCE
+            decision.detail = format_route(route)
     cache = extractor.cache
     render_plan(root, decisions, apply=False)
     render_metrics(metrics)
