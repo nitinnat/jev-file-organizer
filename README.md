@@ -249,12 +249,14 @@ The project supports Python 3.12 and 3.13. See `ROADMAP.md` for correction learn
 
 ## Formal verification
 
-[`specs/PlanLifecycle.tla`](specs/PlanLifecycle.tla) is a TLA+ model of how plans are applied, undone, and recovered after a kill, Ctrl-C, or power loss while other processes touch the folder. It checks that no file is lost, no outside file is overwritten, the plan status always matches the tree, and interrupted plans recover. Run it with Java 11 or newer:
+[`specs/PlanLifecycle.tla`](specs/PlanLifecycle.tla) is a TLA+ model of how plans are applied, undone, and recovered after a kill, Ctrl-C, power loss, or an unsupported rename while other processes touch the folder. It checks that no file is lost, no outside file or folder is replaced or removed, the plan status always matches the tree, and interrupted plans recover. Run it with Java 11 or newer:
 
 ```bash
 scripts/check_tla.sh            # check the model
 scripts/check_tla.sh --mutants  # confirm the check catches deliberate bugs
 ```
+
+The model covers one plan with two files and two folders. It assumes that no outside process creates a folder at JFO's random staging name. It also groups a few steps into one: the plan validation checks, the step checks with their `begin` record, the temp-file write with its rename, and the folder sync before publishing a status. `.claude/skills/verify-plan-lifecycle/SKILL.md` lists every assumption and which code each part of the model covers.
 
 ## Public release status
 

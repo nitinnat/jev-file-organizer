@@ -22,11 +22,24 @@
 (*                   status applied means the post-apply tree.             *)
 (*   UndoRestores    status undone means every file is back at its         *)
 (*                   original path and nothing JFO made is left.           *)
+(*   (A JFO-created folder that holds an outside process's file is left   *)
+(*   in place on purpose; NothingLeft only forbids empty ones.)            *)
 (* Liveness, if the user keeps rerunning jfo apply and jfo undo:           *)
 (*   RollbackFinishes  a plan left applying by a dead process ends in      *)
-(*                     preview, unless an outside process made restoring   *)
-(*                     a file unsafe.                                      *)
-(*   UndoFinishes      undoing ends in undone, with the same exception.    *)
+(*                     preview, unless one of _roll_back's refusals holds   *)
+(*                     (RollbackRefuses).                                  *)
+(*   UndoFinishes      undoing ends in undone, unless one of undo's        *)
+(*                     refusals holds (UndoRefuses).                       *)
+(*                                                                         *)
+(* Steps grouped on purpose (each is one TLC step): _validate_apply's      *)
+(* checks; Journal.step's lstat checks with its "begin" record;            *)
+(* write_private's temp-file write and fsync with its rename (Store);      *)
+(* sync_directories over all touched folders (TouchedSync).  A journal    *)
+(* line is atomic: a half-written line counts as no line, which _records   *)
+(* truncates.  Creating, truncating and deleting the journal file are      *)
+(* durable when issued, so the journal's own directory fsyncs are not      *)
+(* checked.  No outside process creates a folder at a staging name         *)
+(* (EnvKinds "stagename" is off in the main config).                      *)
 (*                                                                         *)
 (* Durability: journal lines and status renames follow plans.py's fsyncs;  *)
 (* journal creation and deletion are durable at once.                     *)
@@ -42,8 +55,8 @@ CONSTANTS
     MaxCrashes,  \* bound on kills, Ctrl-C presses and power losses
     EnvBudget,   \* bound on outside-process actions
     Tampered,    \* TRUE: the plan file may name a destination outside the root
-    Faults,      \* subset of {"kill", "ctrl-c", "power-loss"}
-    EnvKinds,    \* outside actions, subset of {"create", "mkdir", "link", "edit", "rmdir", "stage"}
+    Faults,      \* subset of {"kill", "ctrl-c", "power-loss", "no-atomic-rename"}
+    EnvKinds,    \* outside actions, subset of {"create", "mkdir", "link", "edit", "rmdir", "stagefile", "stagename"}
     Mutants      \* {} is the code. Deliberate bugs, each caught by scripts/check_tla.sh --mutants:
                  \*   rename_replace         move_no_replace replaces an existing target
                  \*   folder_by_name         remove_owned_folder ignores the recorded identity
@@ -56,6 +69,7 @@ CONSTANTS
                  \*   status_no_dir_fsync    write_private skips sync_directory
                  \*   no_resolve_guard       _resolve accepts paths outside the root
                  \*   no_lock                _locked never takes the flock
+                 \*   rollback_no_resume     _roll_back refuses a journal that already has a "rollback" line
 
 M(x) == x \in Mutants
 None == "none"
@@ -161,6 +175,7 @@ Begin(i, d, id) ==
     /\ IF d = "back" THEN back' = [back EXCEPT ![i] = id] ELSE UNCHANGED back
     /\ UNCHANGED <<staged, marked>>
 Plain(kind) == Line(kind) /\ UNCHANGED <<fwd, staged, back, marked>>
+Header(kind) == jkind' = kind /\ tail' = kind /\ UNCHANGED <<fwd, staged, back, marked>>
 NewJournal(kind) ==
     /\ jkind' = kind /\ tail' = kind /\ marked' = FALSE
     /\ fwd' = [i \in 1..N |-> None] /\ staged' = [i \in 1..2 |-> None]
@@ -248,7 +263,7 @@ StepAct(p, pre) ==
                      /\ Goto(p, pre \o "_done") /\ Keep(p) /\ UNCHANGED <<k, fsDisk, dirs, dirsDisk, envFresh>>
                 ELSE Fail(p, pre) /\ UNCHANGED tree
     /\ envNames' = IF From(k[p], Dir(pre)) = None THEN {Moved(n) : n \in envNames} ELSE envNames
-    /\ UNCHANGED <<status, statusDisk, journal, crashes, edited, envLeft, escape>>
+    /\ UNCHANGED <<status, statusDisk, journal, edited, envLeft, escape>>
 
 StepDone(p, pre) ==
     /\ pc[p] = pre \o "_done"
@@ -256,7 +271,15 @@ StepDone(p, pre) ==
     /\ Goto(p, IF pre = "apply" THEN "apply_step" ELSE pre)
     /\ UNCHANGED <<status, statusDisk, tree, crashes, env>> /\ Keep(p)
 
-JournalStep(p) == \E pre \in {"apply", "rb", "undo"} : StepAct(p, pre) \/ StepDone(p, pre)
+\* rename_no_replace unsupported here (ENOSYS, EINVAL, ENOTSUP, EXDEV): PlanError,
+\* which can happen after earlier steps succeeded. Counts as a fault.
+RenameUnsupported(p, pre) ==
+    /\ pc[p] = pre \o "_act" /\ "no-atomic-rename" \in Faults /\ crashes < MaxCrashes
+    /\ crashes' = crashes + 1 /\ Fail(p, pre)
+    /\ UNCHANGED <<status, statusDisk, journal, tree, env>>
+
+JournalStep(p) == \E pre \in {"apply", "rb", "undo"} :
+    (StepAct(p, pre) /\ UNCHANGED crashes) \/ RenameUnsupported(p, pre) \/ StepDone(p, pre)
 
 -----------------------------------------------------------------------------
 \* PlanStore.apply
@@ -281,10 +304,21 @@ ApplyValidate(p) ==
        ELSE Goto(p, "apply_journal") /\ Keep(p) /\ UNCHANGED k
     /\ UNCHANGED <<status, statusDisk, journal, tree, crashes, env>>
 
-ApplyJournal(p) ==                                   \* open_journal(..., "apply")
-    /\ pc[p] = "apply_journal"
-    /\ NewJournal("apply") /\ PlanDirSync /\ Goto(p, "apply_mark_applying")
-    /\ UNCHANGED <<status, tree, crashes, env, lock, ret, k, resume, todo>>
+\* open_journal(path, root, kind): sync_directory, open(path, "w"), record(kind), sync_directory.
+OpenJournal(p, pre, next) ==
+    \/ /\ pc[p] = pre \o "_journal"
+       /\ PlanDirSync /\ Goto(p, pre \o "_journal_open") /\ UNCHANGED <<status, journal>>
+    \/ /\ pc[p] = pre \o "_journal_open"
+       /\ NewJournal(None) /\ Goto(p, pre \o "_journal_header") /\ UNCHANGED <<status, statusDisk>>
+    \/ /\ pc[p] = pre \o "_journal_header"
+       /\ Header(IF pre = "apply" THEN "apply" ELSE "undo") /\ Goto(p, pre \o "_journal_sync")
+       /\ UNCHANGED <<status, statusDisk>>
+    \/ /\ pc[p] = pre \o "_journal_sync"
+       /\ PlanDirSync /\ Goto(p, next) /\ UNCHANGED <<status, journal>>
+
+ApplyJournal(p) ==
+    /\ OpenJournal(p, "apply", "apply_mark_applying")
+    /\ UNCHANGED <<tree, crashes, env, lock, ret, k, resume, todo>>
 
 ApplyMarkApplying(p) ==
     /\ pc[p] = "apply_mark_applying"
@@ -335,8 +369,14 @@ ApplyTry == {"apply_mark_applying", "apply_mark_applying_sync", "apply_step", "a
 \* PlanStore._roll_back: replays the journal's forward records, never the plan.
 \* ret: "apply", "undo", or "raise" (exception in apply).
 
-RbRead(p) ==                                         \* _records, then record("rollback")
+RbRead(p) ==                                         \* _records: read, truncate a partial line
     /\ pc[p] = "rb_read"
+    /\ IF marked /\ M("rollback_no_resume") THEN Release(p)
+       ELSE Goto(p, "rb_mark") /\ Keep(p) /\ UNCHANGED k
+    /\ UNCHANGED <<status, statusDisk, journal, tree, crashes, env>>
+
+RbMark(p) ==                                         \* record("rollback")
+    /\ pc[p] = "rb_mark"
     /\ Line("rollback") /\ marked' = TRUE /\ UNCHANGED <<fwd, staged, back>>
     /\ k' = [k EXCEPT ![p] = N] /\ Goto(p, "rb")
     /\ UNCHANGED <<status, statusDisk, tree, crashes, env>> /\ Keep(p)
@@ -416,9 +456,9 @@ RbDeleteJournal(p) ==
 UndoLoad(p) ==
     /\ pc[p] = "undo_load"
     /\ CASE Status = "applying" -> RollBack(p, "undo") /\ UNCHANGED <<lock, k, resume, todo>>
-         [] Status \in {"applied", "undoing"} ->
-              Goto(p, "undo_check") /\ resume' = [resume EXCEPT ![p] = Status = "undoing"]
-              /\ UNCHANGED <<lock, ret, k, todo>>
+         [] Status \in {"applied", "undoing"} /\ Resolves ->
+              /\ Goto(p, "undo_check") /\ resume' = [resume EXCEPT ![p] = Status = "undoing"]
+              /\ k' = [k EXCEPT ![p] = FirstMove] /\ UNCHANGED <<lock, ret, todo>>
          [] OTHER -> Release(p)
     /\ UNCHANGED <<status, statusDisk, journal, tree, crashes, env>>
 
@@ -431,23 +471,21 @@ CheckUndo(i) ==                                      \* require_real_parents, ch
     LET s == Steps[i].src  d == Steps[i].tgt IN
     RealParents(d) /\ fs[s] = None /\ fs[d] # None /\ Fresh(fs[d])
 
-UndoCheck(p) ==
+UndoCheck(p) ==                                      \* one planned move per step, plan order
     /\ pc[p] = "undo_check"
-    /\ LET pending == {i \in FirstMove..N : ~Restored(p, i)} IN
-       IF /\ Resolves
-          /\ \A i \in FirstMove..N : RealParents(Steps[i].src)
-          /\ \A i \in pending : CheckUndo(i)
-         THEN todo' = [todo EXCEPT ![p] = pending] /\ Goto(p, "undo_journal")
-              /\ UNCHANGED <<lock, ret, k, resume>>
-         ELSE Release(p)
+    /\ LET i == k[p] IN
+       CASE i > N -> Goto(p, IF resume[p] THEN "undo_mark_undoing" ELSE "undo_journal")
+                     /\ k' = [k EXCEPT ![p] = 0] /\ UNCHANGED <<lock, ret, resume, todo>>
+         [] ~RealParents(Steps[i].src) -> Release(p)
+         [] Restored(p, i) -> Next1(p, "fwd") /\ UNCHANGED <<pc, lock, ret, resume, todo>>
+         [] CheckUndo(i) -> todo' = [todo EXCEPT ![p] = @ \cup {i}] /\ Next1(p, "fwd")
+                            /\ UNCHANGED <<pc, lock, ret, resume>>
+         [] OTHER -> Release(p)
     /\ UNCHANGED <<status, statusDisk, journal, tree, crashes, env>>
 
-UndoJournal(p) ==                                    \* open_journal: header on first undo, else append
-    /\ pc[p] = "undo_journal"
-    /\ IF resume[p] THEN UNCHANGED <<journal, statusDisk>>
-       ELSE NewJournal("undo") /\ PlanDirSync
-    /\ Goto(p, "undo_mark_undoing")
-    /\ UNCHANGED <<status, tree, crashes, env, lock, ret, k, resume, todo>>
+UndoJournal(p) ==                                    \* first undo: new journal with a header
+    /\ OpenJournal(p, "undo", "undo_mark_undoing")
+    /\ UNCHANGED <<tree, crashes, env, lock, ret, k, resume, todo>>
 
 UndoMarkUndoing(p) ==
     /\ pc[p] = "undo_mark_undoing"
@@ -543,7 +581,7 @@ Writeback ==                       \* the kernel persists pending changes on its
 \* Outside processes. Staging names (.jfo-<plan-id>-*) are assumed unused by them.
 
 EnvCreate(p) ==                    \* a new file appears at an in-root path
-    /\ IF p = ".jfo-new/x" THEN "stage" \in EnvKinds ELSE "create" \in EnvKinds
+    /\ IF p = ".jfo-new/x" THEN "stagefile" \in EnvKinds ELSE "create" \in EnvKinds
     /\ envLeft > 0 /\ InRoot(p) /\ fs[p] = None /\ IsDir(Parent[p])
     /\ \A n \in envNames : n[1] # p
     /\ fs' = [fs EXCEPT ![p] = EnvId(p)]
@@ -558,7 +596,7 @@ EnvMkdir(d) ==                     \* a new folder appears at a planned folder p
     /\ UNCHANGED <<status, statusDisk, journal, fs, fsDisk, dirsDisk, crashes, edited, escape, procs>>
 
 EnvStageDir(i) ==                  \* a folder appears at the staging name recorded in "begin"
-    /\ "stage" \in EnvKinds /\ envLeft > 0 /\ fwd[i] = "mkdir" /\ ~marked
+    /\ "stagename" \in EnvKinds /\ envLeft > 0 /\ fwd[i] = "mkdir" /\ ~marked
     /\ dirs[Stage[i]] = None /\ IsDir(Parent[Stage[i]])
     /\ \A n \in envNames : n[1] # Stage[i]
     /\ dirs' = [dirs EXCEPT ![Stage[i]] = EnvId(Stage[i])]
@@ -596,7 +634,7 @@ Step(p) ==
     \/ ApplyMarkApplyingSync(p) \/ ApplyStep(p) \/ ApplyStage(p) \/ ApplyStaged(p)
     \/ ApplySync(p) \/ ApplyMarkApplied(p) \/ ApplyMarkAppliedSync(p) \/ ApplyDeleteJournal(p)
     \/ JournalStep(p)
-    \/ RbRead(p) \/ Rb(p) \/ RbRmdir(p) \/ RbUnstage(p) \/ RbUnstageRmdir(p) \/ RbSync(p) \/ RbRolledBack(p)
+    \/ RbRead(p) \/ RbMark(p) \/ Rb(p) \/ RbRmdir(p) \/ RbUnstage(p) \/ RbUnstageRmdir(p) \/ RbSync(p) \/ RbRolledBack(p)
     \/ RbMarkPreview(p) \/ RbMarkPreviewSync(p) \/ RbDeleteJournal(p)
     \/ UndoLoad(p) \/ UndoCheck(p) \/ UndoJournal(p) \/ UndoMarkUndoing(p)
     \/ UndoMarkUndoingSync(p) \/ Undo(p) \/ UndoFolder(p) \/ UndoRmdir(p) \/ UndoSync(p)
@@ -634,6 +672,8 @@ TypeOK ==
 
 \* f is at p, and every other name for it is one the user made.
 OnlyAt(f, p) == fs[p] = f /\ \A q \in FilePaths \ {p} : fs[q] = f => <<q, f>> \in envNames
+\* No folder JFO created (planned or staging) is left empty. One that holds an
+\* outside process's file may stay.
 NothingLeft == \A d \in DirPaths : dirs[d] \in {JfoId(x) : x \in Folders} => ~Empty(d)
 
 NoFileLost == \A f \in Files : Reachable(f)
@@ -644,15 +684,28 @@ ApplyAtomicity ==
     /\ Status = "applied" => (\A f \in Files : OnlyAt(f, Dst[f])) /\ \A d \in Folders : dirs[d] = JfoId(d)
 UndoRestores == Status = "undone" => (\A f \in Files : OnlyAt(f, Src[f])) /\ NothingLeft
 
-\* An outside process made restoring f unsafe, so JFO must stop and ask:
-\* f is not home and its original path is taken, its original folder is
-\* gone, or it was edited; or the user gave f a second name of their own.
-Blocked(f) == \/ /\ fs[Src[f]] # f
-                 /\ \/ fs[Src[f]] = EnvId(Src[f])
-                    \/ dirs["src"] = None
-                    \/ f \in edited
-              \/ \E n \in envNames : n[2] = f
+\* _roll_back refuses for good: a moved file's source folder is gone, its
+\* source path holds something else, or the file is at neither name.
+RollbackRefuses ==
+    \E i \in FirstMove..N :
+        LET src == Steps[i].src  r == fwd[i] IN
+        /\ r # None /\ fs[src] # r
+        /\ \/ ~RealParents(src)
+           \/ fs[src] # None
+           \/ fs[Steps[i].tgt] # r
+
+\* undo refuses for good: a file not yet home has lost its original folder,
+\* its original path is taken, it was edited, or it is not at its destination.
+UndoRefuses ==
+    \E i \in FirstMove..N :
+        LET f == FileOf[i] IN
+        /\ fs[Src[f]] # f
+        /\ \/ ~RealParents(Src[f])
+           \/ fs[Src[f]] # None
+           \/ f \in edited
+           \/ fs[Dst[f]] # f
+
 Dead == \A p \in Procs : pc[p] = "idle"              \* no JFO process is running
-RollbackFinishes == Status = "applying" /\ Dead ~> (Status = "preview" \/ \E f \in Files : Blocked(f))
-UndoFinishes == Status = "undoing" ~> (Status = "undone" \/ \E f \in Files : Blocked(f))
+RollbackFinishes == Status = "applying" /\ Dead ~> (Status = "preview" \/ RollbackRefuses)
+UndoFinishes == Status = "undoing" ~> (Status = "undone" \/ UndoRefuses)
 =============================================================================
