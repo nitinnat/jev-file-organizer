@@ -84,7 +84,8 @@ def test_payload_preview_and_cache_commands(tmp_path: Path) -> None:
     assert "secret-123" not in preview.stdout
     assert "[REDACTED]" in preview.stdout
     assert '".env"' in preview.stdout
-    assert "No Jev request was made" in preview.stdout
+    assert "No Jev request was made" in preview.stderr
+    assert json.loads(preview.stdout)["excluded"] == [".env"]
 
     inspection = runner.invoke(app, ["cache", "inspect", str(tmp_path)])
     assert inspection.exit_code == 0

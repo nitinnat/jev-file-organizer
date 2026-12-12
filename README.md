@@ -88,7 +88,9 @@ For a one-command preview and apply:
 jfo --apply
 ```
 
-Preview-first use is recommended until you know how JFO behaves on your files.
+In a terminal, `--apply` asks before moving anything; add `--yes` to skip the prompt. Preview-first use is recommended until you know how JFO behaves on your files.
+
+Preview options go before any subcommand, as in `jfo --path ~/Inbox`. Subcommand options go after it, as in `jfo undo --path ~/Inbox`; JFO rejects `jfo --path ~/Inbox undo` rather than ignore the path.
 
 ## Where folder names come from
 
@@ -126,7 +128,7 @@ jfo apply <plan-id>              # Apply a saved, validated plan
 jfo undo                         # Undo the latest applied plan
 jfo doctor                       # Check runtime, key, and folder access
 jfo init --recursive             # Add optional config templates
-jfo --existing-folders-only      # Never propose new folders
+jfo --no-discover                # Never propose new folders
 jfo --threshold 0.85             # Demand higher placement confidence
 jfo --path /another/folder       # Organize without changing directory
 jfo --help                       # Show every option
@@ -140,13 +142,15 @@ Important controls:
 | `--folders TEXT`, `-f TEXT` | Root destination names, comma-separated or repeated |
 | `--max-pages N` | Retain at most N detected page or slide sections |
 | `--max-chars N` | Cap retained text per file |
+| `--discover / --no-discover` | Propose new folders or use only existing ones |
 | `--max-new-folders N` | Limit proposed folders per parent |
 | `--min-folder-files N` | Require N qualifying assignments before creating a folder |
 | `--cache / --no-cache` | Enable or disable the local extraction cache |
 | `--refresh-cache` | Re-extract files and replace cached evidence |
 | `--collision skip\|rename` | Handle an occupied destination name |
 | `--concurrency N` | Send up to N Jev requests at once, from 1 to 16 (default 4) |
-| `--verbose` | Show extraction and Jev request diagnostics |
+| `--apply`, `--yes` | Move files after the preview; `--yes` skips the terminal prompt |
+| `--verbose` | Show extraction and Jev request diagnostics and full tracebacks |
 
 ## Add your own organization rules
 
