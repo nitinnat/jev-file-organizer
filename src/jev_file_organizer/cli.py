@@ -43,11 +43,13 @@ STATUS_LABELS = {
     DecisionStatus.NO_MATCH: "[dim]no match[/dim]",
     DecisionStatus.LOW_CONFIDENCE: "[yellow]low conf[/yellow]",
     DecisionStatus.COLLISION: "[red]collision[/red]",
+    DecisionStatus.MISSING: "[red]missing[/red]",
 }
 STAY_REASONS = {
     DecisionStatus.NO_MATCH: "no matching folder",
     DecisionStatus.LOW_CONFIDENCE: "below the confidence threshold",
     DecisionStatus.COLLISION: "destination exists; use --collision rename",
+    DecisionStatus.MISSING: "file vanished before the plan was saved",
 }
 PROGRESS_PHASES = {"extract": "Extracting", "classify": "Asking Jev", "done": "Finishing"}
 console = Console(emoji=False)
@@ -513,8 +515,9 @@ def list_plans(path: PlanPath = Path("."), verbose: Verbose = False) -> None:
         console.print(f"No saved plans for {root}.")
         return
     table = Table(title="Plans", header_style="bold cyan")
-    for column in ("Plan ID", "Created", "Status", "Moves"):
+    for column in ("Plan ID", "Created", "Status"):
         table.add_column(column)
+    table.add_column("Moves", justify="right")
     for document in documents:
         table.add_row(
             document["id"],
@@ -725,13 +728,7 @@ def run(
     if not moved:
         console.print(f"Nothing to move: {len(result.decisions)} files stay where they are.")
         return
-    plan_id = store.create(
-        result.decisions,
-        result.proposed_folders,
-        threshold,
-        model,
-        collision,
-    )
+    plan_id = store.create(result.decisions, result.proposed_folders, threshold, model)
     console.print(f"[cyan]Plan ID:[/cyan] {plan_id}")
     if (
         should_apply

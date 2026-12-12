@@ -702,3 +702,28 @@ def test_cached_filename_only_evidence_stays_labelled(labeled_folder, monkeypatc
     assert first.exit_code == second.exit_code == 0
     assert "Extraction cache: 1 hits" in click.unstyle(second.stdout)
     assert "name only" in second.stdout
+
+
+@pytest.mark.parametrize("collision", ["skip", "rename"])
+def test_saved_plan_matches_the_preview_when_a_destination_fills_before_saving(
+    labeled_folder, monkeypatch, collision: str
+) -> None:
+    root = labeled_folder[0]
+    render = cli.render_plan
+
+    def render_then_occupy(*args) -> None:
+        render(*args)
+        (root / "Finance" / "Taxes" / "invoice.txt").write_text("arrived", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "render_plan", render_then_occupy)
+
+    result = runner.invoke(app, ["--path", str(root), "--collision", collision])
+    [document] = PlanStore(root).documents()
+    [saved] = [item for item in document["decisions"] if item["source"] == "invoice.txt"]
+    monkeypatch.undo()
+    applied = runner.invoke(app, ["apply", document["id"], "--path", str(root)])
+
+    assert result.exit_code == 0
+    assert (saved["status"], saved["destination"]) == ("move", "Finance/Taxes/invoice.txt")
+    assert applied.exit_code == 1
+    assert (root / "invoice.txt").read_text(encoding="utf-8") == "tax invoice"

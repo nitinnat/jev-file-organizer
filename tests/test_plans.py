@@ -40,7 +40,6 @@ def test_plan_creates_moves_and_undoes_folder(tmp_path: Path) -> None:
         [ProposedFolder(folder, 0.88, (source,))],
         threshold=0.7,
         model="jev-test",
-        collision="skip",
     )
 
     applied = store.apply(plan_id)
@@ -66,7 +65,6 @@ def test_stale_plan_refuses_all_changes(tmp_path: Path) -> None:
         [ProposedFolder(folder, 0.9, (source,))],
         threshold=0.7,
         model="jev-test",
-        collision="skip",
     )
     source.write_text("changed and longer", encoding="utf-8")
 
@@ -86,7 +84,6 @@ def preview(root: Path) -> str:
         [ProposedFolder(folder, 0.88, (source,))],
         threshold=0.7,
         model="jev-test",
-        collision="skip",
     )
 
 
@@ -212,7 +209,6 @@ def three_moves(
         [ProposedFolder(root / folder, 0.9, tuple(sources))],
         threshold=0.7,
         model="jev-test",
-        collision="skip",
     )
 
 
@@ -496,7 +492,6 @@ def test_undo_with_a_missing_original_folder_moves_nothing(tmp_path: Path) -> No
         [ProposedFolder(folder, 0.9, tuple(sources))],
         threshold=0.7,
         model="jev-test",
-        collision="skip",
     )
     store.apply(plan_id)
     inbox.rmdir()
@@ -689,7 +684,6 @@ def test_undo_keeps_a_replacement_of_a_folder_it_created(tmp_path: Path) -> None
         ],
         threshold=0.7,
         model="jev-test",
-        collision="skip",
     )
     store.apply(plan_id)
     (tmp_path / "Extra").rename(tmp_path / "Kept")
@@ -925,7 +919,6 @@ def test_file_vanishing_before_save_is_skipped(tmp_path: Path) -> None:
         [ProposedFolder(folder, 0.9, (present,))],
         threshold=0.7,
         model="jev-test",
-        collision="skip",
     )
 
     statuses = {item["source"]: item["status"] for item in store.load(plan_id)["decisions"]}
