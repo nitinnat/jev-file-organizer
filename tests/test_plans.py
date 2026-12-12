@@ -2,8 +2,10 @@ import json
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from jev_file_organizer import state
+from jev_file_organizer.cli import app
 from jev_file_organizer.models import Decision, DecisionStatus, ProposedFolder
 from jev_file_organizer.plans import PlanError, PlanStore
 
@@ -159,3 +161,32 @@ def test_state_directories_are_private(tmp_path: Path) -> None:
 
     for directory in [home, *(path for path in home.rglob("*") if path.is_dir())]:
         assert directory.stat().st_mode & 0o777 == 0o700
+
+
+def test_replacement_tree_at_the_same_path_cannot_undo(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    PlanStore(root).apply(preview(root))
+    root.rename(tmp_path / "original")
+    root.mkdir()
+    (root / "Finance").mkdir()
+    (tmp_path / "original" / "Finance" / "invoice.txt").rename(root / "Finance" / "invoice.txt")
+
+    with pytest.raises(PlanError, match="different root"):
+        PlanStore(root).undo()
+
+
+def test_clearing_all_caches_keeps_plans_with_shared_bases(tmp_path: Path, monkeypatch) -> None:
+    shared = tmp_path / "shared"
+    monkeypatch.setattr(state, "user_cache_path", lambda name: shared / name)
+    monkeypatch.setattr(state, "user_state_path", lambda name: shared / name)
+    root = tmp_path / "root"
+    root.mkdir()
+    store = PlanStore(root)
+    plan_id = preview(root)
+    store.apply(plan_id)
+
+    result = CliRunner().invoke(app, ["cache", "clear", "--all"])
+
+    assert result.exit_code == 0
+    assert store.undo()["id"] == plan_id

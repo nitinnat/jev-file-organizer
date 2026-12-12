@@ -232,6 +232,7 @@ def create_intelligent_plan(
                     pending.setdefault(next_parent, []).append(evidence_by_source[decision.source])
 
             extractor.flush()
+        extractor.cache.reconcile()
     finally:
         extractor.flush()
 

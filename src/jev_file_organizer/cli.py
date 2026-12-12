@@ -227,6 +227,7 @@ def candidates(
                 )
             )
             extractor.flush()
+        extractor.cache.reconcile()
     finally:
         extractor.flush()
 
@@ -288,6 +289,7 @@ def payloads(
                         }
                     )
                 )
+        extractor.cache.reconcile()
     finally:
         extractor.flush()
     console.print_json(data={"excluded": excluded, "payloads": outbound})
@@ -301,11 +303,10 @@ def inspect_cache(
     """Summarize local caches without displaying cached content."""
     from .cache import inspect_caches
 
-    files, entries, classifications, size, legacy = inspect_caches(validated_root(path))
+    files, entries, classifications, size = inspect_caches(validated_root(path))
     console.print(
         f"{files} cache file(s), {entries} extraction(s), "
-        f"{classifications} classification(s), {size} bytes; "
-        f"{legacy} legacy in-tree cache file(s)."
+        f"{classifications} classification(s), {size} bytes."
     )
 
 
@@ -591,8 +592,9 @@ def validated_root(path: Path) -> Path:
 def plan_store(root: Path) -> PlanStore:
     if (root / ".jfo").exists():
         console.print(
-            "[yellow]Legacy in-tree plans are no longer read; "
-            "undo them with jfo 0.2.0 or delete .jfo/.[/yellow]"
+            "[yellow]Legacy in-tree plans in .jfo/ are not read; review and reverse those "
+            "moves manually or restore from a trusted backup, then delete .jfo/ and any "
+            ".jfo-cache.json files.[/yellow]"
         )
     return PlanStore(root)
 

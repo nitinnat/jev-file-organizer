@@ -5,23 +5,37 @@ from pathlib import Path
 
 from platformdirs import user_cache_path, user_state_path
 
-from .config import APP_NAME
+from .config import APP_NAME, config_path
 
 
 def cache_home() -> Path:
-    return user_cache_path(APP_NAME)
+    return managed(user_cache_path(APP_NAME), "cache")
 
 
 def cache_directory(root: Path) -> Path:
-    return cache_home() / digest(root.resolve())
+    return managed(user_cache_path(APP_NAME), "cache", digest(root.resolve()))
 
 
 def plan_directory(root: Path) -> Path:
-    return user_state_path(APP_NAME) / "plans" / digest(root.resolve())
+    return managed(user_state_path(APP_NAME), "plans", digest(root.resolve()))
 
 
-def digest(value: object) -> str:
-    return hashlib.sha256(str(value).encode()).hexdigest()[:16]
+def state_directories() -> set[Path]:
+    return {
+        path.resolve()
+        for path in (user_cache_path(APP_NAME), user_state_path(APP_NAME), config_path().parent)
+    }
+
+
+def managed(base: Path, *parts: str) -> Path:
+    for count in range(len(parts) + 1):
+        if (directory := base.joinpath(*parts[:count])).is_symlink():
+            raise OSError(f"refusing symlinked JFO state directory: {directory}")
+    return base.joinpath(*parts)
+
+
+def digest(value: str | Path) -> str:
+    return hashlib.sha256(os.fsencode(value)).hexdigest()
 
 
 def write_private(path: Path, text: str) -> None:

@@ -290,5 +290,5 @@ def test_undo_reports_legacy_in_tree_plans(tmp_path: Path) -> None:
 
     result = runner.invoke(app, ["undo", "--path", str(tmp_path)])
 
-    assert "Legacy in-tree plans are no longer read" in result.stdout
+    assert "Legacy in-tree plans" in result.stdout
     assert "no applied plans found" in result.stdout

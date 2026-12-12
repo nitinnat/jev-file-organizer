@@ -6,7 +6,6 @@ from .models import FileEvidence
 from .state import cache_directory, cache_home, digest, write_private
 
 # claim: 2026-09-20-lightweight-local-metadata
-LEGACY_CACHE_NAME = ".jfo-cache.json"
 CACHE_VERSION = 2
 
 
@@ -117,6 +116,15 @@ class ExtractionCache:
             )
         self._changed.clear()
 
+    def reconcile(self) -> None:
+        if not self.enabled:
+            return
+        self.flush()
+        used = {self._path(folder) for folder in self._entries}
+        for path in self.directory.glob("*.json"):
+            if path not in used:
+                path.unlink()
+
     def fingerprint(self, path: Path) -> str:
         stat = path.stat()
         return (
@@ -152,7 +160,7 @@ class ExtractionCache:
         return self._stored[folder]
 
 
-def inspect_caches(root: Path) -> tuple[int, int, int, int, int]:
+def inspect_caches(root: Path) -> tuple[int, int, int, int]:
     paths = cache_paths(root)
     entries = classifications = size = 0
     for path in paths:
@@ -168,11 +176,11 @@ def inspect_caches(root: Path) -> tuple[int, int, int, int, int]:
                 entries += 1
                 records = entry.get("classifications", {})
                 classifications += len(records) if isinstance(records, dict) else 0
-    return len(paths), entries, classifications, size, len(legacy_cache_paths(root))
+    return len(paths), entries, classifications, size
 
 
 def clear_caches(root: Path) -> int:
-    paths = cache_paths(root) + legacy_cache_paths(root)
+    paths = cache_paths(root)
     for path in paths:
         path.unlink()
     return len(paths)
@@ -186,14 +194,3 @@ def clear_all_caches() -> Path:
 
 def cache_paths(root: Path) -> list[Path]:
     return list(cache_directory(root).glob("*.json"))
-
-
-def legacy_cache_paths(root: Path) -> list[Path]:
-    ignored = {".git", ".jfo", ".venv", "__pycache__"}
-    return [
-        path
-        for path in root.rglob(LEGACY_CACHE_NAME)
-        if not path.is_symlink()
-        and path.is_file()
-        and not ignored.intersection(path.relative_to(root).parts)
-    ]

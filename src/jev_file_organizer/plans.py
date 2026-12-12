@@ -39,6 +39,7 @@ class PlanStore:
             "status": "preview",
             "created_at": datetime.now(UTC).isoformat(),
             "root": str(self.root),
+            "root_id": self._root_id(),
             "threshold": threshold,
             "model": model,
             "folders": [
@@ -144,7 +145,7 @@ class PlanStore:
         document = json.loads(path.read_text(encoding="utf-8"))
         if document.get("id") != plan_id:
             raise PlanError(f"plan file does not match id: {plan_id}")
-        if Path(document["root"]).resolve() != self.root:
+        if document.get("root") != str(self.root) or document.get("root_id") != self._root_id():
             raise PlanError("plan belongs to a different root folder")
         return document
 
@@ -199,6 +200,10 @@ class PlanStore:
             "detail": decision.detail,
             "fingerprint": fingerprint(decision.source),
         }
+
+    def _root_id(self) -> list[int]:
+        stat = self.root.stat()
+        return [stat.st_dev, stat.st_ino]
 
     def _relative(self, path: Path) -> str:
         return str(path.resolve().relative_to(self.root))
