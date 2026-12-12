@@ -21,7 +21,7 @@ The status the properties read is `Status`, which mirrors `PlanStore._status`, t
 
 ## Coverage and sync
 
-Sync commit: `ca0ff17` (main, merge of #41; plans.py and state.py identical to 916865b). The spec describes `src/jev_file_organizer/plans.py` and `state.py` at that commit.
+Sync commit: `e9e250c` (main). Since `ca0ff17` only plan creation, a log level and plan-file shape validation changed, none of which the model covers. The spec describes `src/jev_file_organizer/plans.py` and `state.py` at that commit.
 
 | Spec | Code |
 | --- | --- |
