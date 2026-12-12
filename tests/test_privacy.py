@@ -226,7 +226,9 @@ def test_invalid_child_config_is_a_clean_cli_error(tmp_path: Path, command: str)
 
     assert result.exit_code != 0
     assert result.exception is None or isinstance(result.exception, SystemExit)
-    assert "rules must be a list of strings" in result.output
+    assert "rules must be a list of strings" in " ".join(
+        click.unstyle(result.output).replace("│", "").split()
+    )
 
 
 def test_excluded_subtree_configs_are_not_read(tmp_path: Path) -> None:
