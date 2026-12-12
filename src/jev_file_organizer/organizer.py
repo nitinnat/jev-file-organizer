@@ -86,7 +86,7 @@ def create_intelligent_plan(
     all_proposed: list[ProposedFolder] = []
     outcomes: dict[Path, Decision] = {}
     source_order: list[Path] = []
-    routes: dict[Path, list[str]] = {}
+    routes: dict[Path, list[tuple[str, float]]] = {}
     privacy = privacy or PrivacyPolicy()
     excluded_files: list[Path] = []
     try:
@@ -219,7 +219,7 @@ def create_intelligent_plan(
                     decision.confidence = min(previous.confidence, decision.confidence)
                 outcomes[decision.source] = decision
                 routes.setdefault(decision.source, []).append(
-                    f"{decision.destination.parent.relative_to(root)} ({hop_confidence:.2f})"
+                    (decision.destination.parent.relative_to(root).as_posix(), hop_confidence)
                 )
 
                 next_parent = decision.destination.parent
@@ -232,8 +232,11 @@ def create_intelligent_plan(
 
     decisions = [outcomes[source] for source in source_order]
     for decision in decisions:
-        if route := routes.get(decision.source):
-            decision.detail = " → ".join(route)
+        if hops := routes.get(decision.source):
+            decision.hops = hops
+            decision.detail = " → ".join(
+                f"{folder} ({confidence:.2f})" for folder, confidence in hops
+            )
 
     return PlanningResult(
         decisions=decisions,

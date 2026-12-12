@@ -378,10 +378,12 @@ def evaluate_command(
     verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
 ) -> None:
     """Measure Jev decisions against a labeled manifest without moving files."""
+    from datetime import UTC, datetime
+
     from typesafe_sdk import TypeSafeAPIError
 
     from .classifier import JevClassifier
-    from .evaluation import analyze, evaluate, load_manifest, write_report
+    from .evaluation import accepted_hops, analyze, evaluate, load_manifest, write_report
     from .extraction import TextExtractor
     from .organizer import create_plan
 
@@ -391,8 +393,21 @@ def evaluate_command(
     if not 0 < target_precision <= 1:
         raise typer.BadParameter("target precision must be above 0 and at most 1")
     calibration_thresholds = parse_thresholds(thresholds, threshold)
-    api_key = require_api_key(root)
     privacy = privacy_policy(root)
+    try:
+        expected = load_manifest(
+            manifest,
+            root,
+            {
+                str(source.relative_to(root))
+                for batch in scan(root)
+                for source in batch.files
+                if not privacy.excludes(root, source)
+            },
+        )
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    api_key = require_api_key(root)
     classifier = JevClassifier(api_key, model, privacy)
     try:
         extractor = TextExtractor(max_chars, max_pages, privacy=privacy)
@@ -404,31 +419,52 @@ def evaluate_command(
     finally:
         classifier.close()
 
-    expected = load_manifest(manifest)
-    try:
-        analysis = analyze(
-            root,
-            decisions,
-            expected,
-            calibration_thresholds,
-            threshold,
-            target_precision,
-        )
-    except ValueError as error:
-        raise typer.BadParameter(str(error)) from error
+    analysis = analyze(
+        root,
+        decisions,
+        expected,
+        calibration_thresholds,
+        threshold,
+        target_precision,
+    )
     metrics = evaluate(root, decisions, expected, latency, threshold)
     for decision in decisions:
-        if decision.destination is not None:
-            decision.status = (
-                DecisionStatus.MOVE
-                if decision.confidence >= threshold
-                else DecisionStatus.LOW_CONFIDENCE
-            )
+        if decision.destination is None:
+            continue
+        if hops := accepted_hops(decision, root, threshold):
+            decision.status = DecisionStatus.MOVE
+            decision.destination = root / hops[-1][0] / decision.source.name
+            decision.confidence = min(confidence for _, confidence in hops)
+        else:
+            decision.status = DecisionStatus.LOW_CONFIDENCE
+    cache = extractor.cache
     render_plan(root, decisions, apply=False)
     render_metrics(metrics)
+    if cache.classification_hits:
+        console.print(
+            f"[yellow]Latency includes {cache.classification_hits} cached "
+            "classifications; it is not model latency.[/yellow]"
+        )
     render_analysis(analysis)
     if report:
-        write_report(report, root, decisions, metrics, analysis)
+        write_report(
+            report,
+            root,
+            decisions,
+            metrics,
+            analysis,
+            {
+                "model": model,
+                "threshold": threshold,
+                "thresholds": calibration_thresholds,
+                "target_precision": target_precision,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "jfo_version": version(PACKAGE_NAME),
+                "classification_cache_hits": cache.classification_hits,
+                "classification_cache_misses": cache.classification_misses,
+                "latency_cached": cache.classification_hits > 0,
+            },
+        )
         console.print(f"[green]Report written to {report}[/green]")
 
 

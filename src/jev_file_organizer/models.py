@@ -45,6 +45,7 @@ class Decision:
     probabilities: dict[str, float] = field(default_factory=dict)
     request_id: str | None = None
     detail: str | None = None
+    hops: list[tuple[str, float]] = field(default_factory=list)
 
     def to_dict(self, root: Path) -> dict[str, object]:
         data = asdict(self)

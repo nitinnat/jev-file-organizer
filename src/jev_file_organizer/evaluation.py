@@ -1,6 +1,7 @@
 import json
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from itertools import takewhile
+from pathlib import Path, PurePosixPath
 
 from .models import Decision, DecisionStatus
 
@@ -39,9 +40,40 @@ class EvaluationAnalysis:
     actions: dict[str, int]
 
 
-def load_manifest(path: Path) -> dict[str, str | None]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return data["expected"]
+def load_manifest(path: Path, root: Path, sources: set[str]) -> dict[str, str | None]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"cannot read manifest {path}: {error}") from error
+    labels = data.get("expected") if isinstance(data, dict) else None
+    if not isinstance(labels, dict) or not all(
+        isinstance(destination, str | None) for destination in labels.values()
+    ):
+        raise ValueError(
+            f"manifest {path} needs an \"expected\" object mapping files to folders or null"
+        )
+    expected = {
+        PurePosixPath(source).as_posix(): (
+            None if destination is None else PurePosixPath(destination).as_posix()
+        )
+        for source, destination in labels.items()
+    }
+    for source, destination in expected.items():
+        relative = Path(source)
+        if relative.is_absolute() or ".." in relative.parts or not (root / relative).is_file():
+            raise ValueError(f"manifest source is missing or unsafe: {source}")
+        if destination is not None and not (root / destination).is_dir():
+            raise ValueError(f"manifest destination is missing: {destination}")
+    extra = sorted(sources - expected.keys())
+    missing = sorted(expected.keys() - sources)
+    if extra or missing:
+        details = []
+        if extra:
+            details.append(f"unlabeled={extra}")
+        if missing:
+            details.append(f"not_scanned={missing}")
+        raise ValueError("manifest does not match the evaluated files: " + ", ".join(details))
+    return expected
 
 
 def evaluate(
@@ -91,7 +123,6 @@ def analyze(
     selected_threshold: float,
     target_precision: float,
 ) -> EvaluationAnalysis:
-    validate_manifest(root, decisions, expected)
     curves = {
         f"{threshold:.2f}": evaluate(root, decisions, expected, 0.0, threshold)
         for threshold in thresholds
@@ -128,35 +159,23 @@ def analyze(
 
 
 def prediction(decision: Decision, root: Path, threshold: float | None) -> str | None:
-    accepted = (
-        decision.status in {DecisionStatus.MOVE, DecisionStatus.MOVED}
-        if threshold is None
-        else decision.destination is not None and decision.confidence >= threshold
+    if threshold is None:
+        return (
+            decision.destination.parent.relative_to(root).as_posix()
+            if decision.status in {DecisionStatus.MOVE, DecisionStatus.MOVED}
+            else None
+        )
+    hops = accepted_hops(decision, root, threshold)
+    return hops[-1][0] if hops else None
+
+
+def accepted_hops(decision: Decision, root: Path, threshold: float) -> list[tuple[str, float]]:
+    hops = decision.hops or (
+        [(decision.destination.parent.relative_to(root).as_posix(), decision.confidence)]
+        if decision.destination is not None
+        else []
     )
-    return str(decision.destination.parent.relative_to(root)) if accepted else None
-
-
-def validate_manifest(
-    root: Path,
-    decisions: list[Decision],
-    expected: dict[str, str | None],
-) -> None:
-    for source, destination in expected.items():
-        relative = Path(source)
-        if relative.is_absolute() or ".." in relative.parts or not (root / relative).is_file():
-            raise ValueError(f"manifest source is missing or unsafe: {source}")
-        if destination is not None and not (root / destination).is_dir():
-            raise ValueError(f"manifest destination is missing: {destination}")
-    actual = {str(decision.source.relative_to(root)) for decision in decisions}
-    extra = sorted(actual - expected.keys())
-    missing = sorted(expected.keys() - actual)
-    if extra or missing:
-        details = []
-        if extra:
-            details.append(f"unlabeled={extra}")
-        if missing:
-            details.append(f"not_scanned={missing}")
-        raise ValueError("manifest does not match the evaluated files: " + ", ".join(details))
+    return list(takewhile(lambda hop: hop[1] >= threshold, hops))
 
 
 def action_counts(
@@ -222,13 +241,15 @@ def write_report(
     root: Path,
     decisions: list[Decision],
     metrics: Metrics,
-    analysis: EvaluationAnalysis | None = None,
+    analysis: EvaluationAnalysis,
+    run: dict[str, object],
 ) -> None:
     path.write_text(
         json.dumps(
             {
+                "run": run,
                 "metrics": asdict(metrics),
-                "analysis": asdict(analysis) if analysis else None,
+                "analysis": asdict(analysis),
                 "decisions": [decision.to_dict(root) for decision in decisions],
             },
             indent=2,

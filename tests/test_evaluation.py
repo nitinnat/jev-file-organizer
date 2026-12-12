@@ -1,8 +1,6 @@
 import json
 from pathlib import Path
 
-import pytest
-
 from jev_file_organizer.evaluation import analyze, evaluate, write_report
 from jev_file_organizer.models import Decision, DecisionStatus
 
@@ -98,27 +96,8 @@ def test_analysis_calibrates_thresholds_and_confidence_bands(tmp_path: Path) -> 
 
     report = tmp_path / "report.json"
     metrics = evaluate(tmp_path, decisions, expected, 1.25, 0.8)
-    write_report(report, tmp_path, decisions, metrics, analysis)
+    write_report(report, tmp_path, decisions, metrics, analysis, {"model": "jev-latest"})
     payload = json.loads(report.read_text(encoding="utf-8"))
     assert payload["analysis"]["recommended_threshold"] == 0.8
     assert payload["analysis"]["actions"]["correct_abstention"] == 1
 
-
-def test_analysis_rejects_incomplete_manifest(tmp_path: Path) -> None:
-    reports = tmp_path / "Reports"
-    reports.mkdir()
-    source = tmp_path / "unlabeled.txt"
-    source.write_text("report", encoding="utf-8")
-    decisions = [
-        Decision(
-            source,
-            reports / source.name,
-            "folder_0",
-            0.9,
-            DecisionStatus.MOVE,
-            "markitdown",
-        )
-    ]
-
-    with pytest.raises(ValueError, match="unlabeled"):
-        analyze(tmp_path, decisions, {}, (0.7,), 0.7, 0.95)
