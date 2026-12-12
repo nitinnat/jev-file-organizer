@@ -75,7 +75,7 @@ The supplied names become the root destination allowlist for that plan. Existing
 folders are reused, missing folders are proposed, and unsupported folders are not created.
 Repeat `-f` instead of using commas when that reads better.
 
-The command prints proposed folders, confidence scores, candidate sources, every suggested move, and a plan ID. Nothing has moved yet.
+The command prints proposed folders, a summary by destination and status, up to 50 suggested moves (`--all` shows every file), and a plan ID. Nothing has moved yet. When no file qualifies, JFO says so and saves no plan.
 
 ```bash
 jfo apply <plan-id>  # Apply exactly what was previewed

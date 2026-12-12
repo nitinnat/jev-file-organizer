@@ -4,6 +4,10 @@ import os
 import re
 import shlex
 import sys
+import time
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -16,6 +20,7 @@ from rich.console import Console
 from rich.logging import RichHandler
 from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 from .config import resolve_api_key, save_api_key
 from .folder_config import initialize_configs, load_guidance
@@ -28,9 +33,23 @@ if TYPE_CHECKING:
     from typesafe_sdk import TypeSafeError
 
     from .evaluation import EvaluationAnalysis, Metrics
+    from .organizer import Progress
 
 MIN_THRESHOLD = 0.70
 PACKAGE_NAME = "jev-file-organizer"
+PREVIEW_ROWS = 50
+STATUS_LABELS = {
+    DecisionStatus.MOVE: "[green]move[/green]",
+    DecisionStatus.NO_MATCH: "[dim]no match[/dim]",
+    DecisionStatus.LOW_CONFIDENCE: "[yellow]low conf[/yellow]",
+    DecisionStatus.COLLISION: "[red]collision[/red]",
+}
+STAY_REASONS = {
+    DecisionStatus.NO_MATCH: "no matching folder",
+    DecisionStatus.LOW_CONFIDENCE: "below the confidence threshold",
+    DecisionStatus.COLLISION: "destination exists; use --collision rename",
+}
+PROGRESS_PHASES = {"extract": "Extracting", "classify": "Asking Jev", "done": "Finishing"}
 console = Console(emoji=False)
 err_console = Console(stderr=True, emoji=False)
 app = typer.Typer(
@@ -155,6 +174,10 @@ def main(
             "--concurrency", min=1, max=16, metavar="N", help="Parallel Jev requests per folder."
         ),
     ] = 4,
+    show_all: Annotated[
+        bool,
+        typer.Option("--all", help=f"Show every file, not only the first {PREVIEW_ROWS} moves."),
+    ] = False,
     verbose: Verbose = False,
 ) -> None:
     if show_version:
@@ -197,6 +220,8 @@ def main(
         include_hidden,
         collision,
         concurrency,
+        show_all,
+        verbose,
         parse_folder_names(folders or []),
     )
 
@@ -583,7 +608,7 @@ def evaluate_command(
             decision.status = DecisionStatus.MOVE if accepted else DecisionStatus.LOW_CONFIDENCE
             decision.detail = format_route(route)
     cache = extractor.cache
-    render_plan(root, decisions, apply=False)
+    render_plan(root, decisions, show_all=True, verbose=verbose)
     render_metrics(metrics)
     if cache.classification_hits:
         err_console.print(
@@ -629,6 +654,8 @@ def run(
     include_hidden: bool,
     collision: str,
     concurrency: int,
+    show_all: bool,
+    verbose: bool,
     requested_folders: tuple[str, ...] = (),
 ) -> None:
     from typesafe_sdk import TypeSafeError
@@ -636,7 +663,9 @@ def run(
     from .classifier import JevClassifier
     from .extraction import TextExtractor
     from .organizer import create_intelligent_plan
+    from .plans import resolve_collisions
 
+    started = time.perf_counter()
     root = validated_root(path)
     validate_threshold(threshold)
     store = plan_store(root)
@@ -659,18 +688,20 @@ def run(
             refresh_cache=refresh_cache,
             privacy=privacy,
         )
-        result = create_intelligent_plan(
-            root,
-            classifier,
-            extractor,
-            threshold,
-            include_hidden=include_hidden,
-            discover_folders=discover_folders,
-            max_new_folders=max_new_folders,
-            min_folder_files=min_folder_files,
-            requested_folders=requested_folders,
-            privacy=privacy,
-        )
+        with progress() as on_progress:
+            result = create_intelligent_plan(
+                root,
+                classifier,
+                extractor,
+                threshold,
+                include_hidden=include_hidden,
+                discover_folders=discover_folders,
+                max_new_folders=max_new_folders,
+                min_folder_files=min_folder_files,
+                requested_folders=requested_folders,
+                privacy=privacy,
+                on_progress=on_progress,
+            )
     except TypeSafeError as error:
         api_error(error, model)
     except PrivacyError as error:
@@ -688,6 +719,12 @@ def run(
         err_console.print(
             f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"
         )
+    resolve_collisions(result.decisions, collision)
+    render_plan(root, result.decisions, show_all, verbose)
+    moved = sum(decision.status == DecisionStatus.MOVE for decision in result.decisions)
+    if not moved:
+        console.print(f"Nothing to move: {len(result.decisions)} files stay where they are.")
+        return
     plan_id = store.create(
         result.decisions,
         result.proposed_folders,
@@ -695,12 +732,9 @@ def run(
         model,
         collision,
     )
-    render_plan(root, result.decisions, apply=False)
     console.print(f"[cyan]Plan ID:[/cyan] {plan_id}")
-    moved = sum(decision.status == DecisionStatus.MOVE for decision in result.decisions)
     if (
         should_apply
-        and moved
         and not yes
         and sys.stdin.isatty()
         and sys.stdout.isatty()
@@ -714,10 +748,6 @@ def run(
             applied = store.apply(plan_id)
         except PlanError as error:
             plan_error(error)
-        for decision in result.decisions:
-            if decision.status == DecisionStatus.MOVE:
-                decision.status = DecisionStatus.MOVED
-        render_plan(root, result.decisions, apply=True)
         console.print(
             f"[green]Applied {applied['moves']} moves and created "
             f"{applied['folders']} folders.[/green]"
@@ -725,7 +755,7 @@ def run(
     mode = "applied" if should_apply else "previewed"
     console.print(
         f"\n[bold]{mode.capitalize()} {len(result.decisions)} files in "
-        f"{result.latency_seconds:.2f}s; "
+        f"{time.perf_counter() - started:.2f}s; "
         f"{moved} approved at confidence >= {threshold:.2f}.[/bold]"
     )
     if cache:
@@ -737,7 +767,7 @@ def run(
             f"[dim]Jev classification cache: {extractor.cache.classification_hits} hits, "
             f"{extractor.cache.classification_misses} misses.[/dim]"
         )
-    if not should_apply and moved:
+    if not should_apply:
         target = "" if root == Path.cwd() else f" --path {shlex.quote(str(root))}"
         typer.echo(f"Run jfo apply {plan_id}{target} to perform this exact plan.")
 
@@ -875,34 +905,71 @@ def render_proposed_folders(root: Path, folders: list[ProposedFolder]) -> None:
     console.print(table)
 
 
-def render_plan(root: Path, decisions: list[Decision], apply: bool) -> None:
-    title = "Applied changes" if apply else "Organization preview"
-    table = Table(title=title, header_style="bold cyan")
-    table.add_column("Status")
-    table.add_column("File")
-    table.add_column("Destination")
-    table.add_column("Confidence", justify="right")
-    table.add_column("Evidence")
-    styles = {
-        DecisionStatus.MOVE: "green",
-        DecisionStatus.MOVED: "green bold",
-        DecisionStatus.NO_MATCH: "dim",
-        DecisionStatus.LOW_CONFIDENCE: "yellow",
-        DecisionStatus.COLLISION: "red",
-        DecisionStatus.MISSING: "red",
-    }
-    for decision in decisions:
+def render_plan(root: Path, decisions: list[Decision], show_all: bool, verbose: bool) -> None:
+    moves = [decision for decision in decisions if decision.status == DecisionStatus.MOVE]
+    summary = Table(title="Plan summary", header_style="bold cyan")
+    summary.add_column("Outcome", overflow="fold")
+    summary.add_column("Files", justify="right")
+    for folder, count in Counter(
+        decision.destination.parent.relative_to(root) for decision in moves
+    ).items():
+        summary.add_row(Text(f"→ {folder}"), str(count))
+    for status, count in Counter(
+        decision.status for decision in decisions if decision.status != DecisionStatus.MOVE
+    ).items():
+        summary.add_row(f"stays: {STAY_REASONS[status]}", str(count))
+    console.print(summary)
+
+    rows = decisions if show_all else moves[:PREVIEW_ROWS]
+    if rows:
+        table = Table(title="Organization preview", header_style="bold cyan")
+        table.add_column("Status", no_wrap=True)
+        table.add_column("Conf", justify="right", no_wrap=True)
+        table.add_column("Evidence", no_wrap=True)
+        table.add_column("File → destination", overflow="fold")
+        for decision in rows:
+            table.add_row(
+                STATUS_LABELS[decision.status],
+                "—"
+                if decision.status == DecisionStatus.NO_MATCH and not decision.probabilities
+                else f"{decision.confidence:.2f}",
+                "cached"
+                if decision.extraction.startswith("cache:")
+                else "name only"
+                if decision.extraction.startswith("filename")
+                else "text",
+                file_cell(root, decision, verbose),
+            )
+        console.print(table)
+    if len(rows) < len(moves):
+        console.print(f"… {len(moves) - len(rows)} more (use --all)")
+
+
+def file_cell(root: Path, decision: Decision, verbose: bool) -> Text:
+    cell = Text(str(decision.source.relative_to(root)))
+    if decision.status == DecisionStatus.MOVE:
         destination = (
-            str(decision.destination.parent.relative_to(root)) if decision.destination else "—"
+            decision.destination.parent
+            if decision.destination.name == decision.source.name
+            else decision.destination
         )
-        table.add_row(
-            f"[{styles[decision.status]}]{decision.status.value}[/{styles[decision.status]}]",
-            str(decision.source.relative_to(root)),
-            destination,
-            f"{decision.confidence:.2f}",
-            decision.extraction,
-        )
-    console.print(table)
+        cell.append(f"\n→ {destination.relative_to(root)}")
+    elif decision.status == DecisionStatus.COLLISION:
+        cell.append("\nexists — use --collision rename", style="red")
+    elif verbose and decision.destination:
+        cell.append(f"\n(best guess: {decision.destination.parent.relative_to(root)})", style="dim")
+    if verbose and decision.detail:
+        cell.append(f"\n{decision.detail}", style="dim")
+    return cell
+
+
+@contextmanager
+def progress() -> Iterator["Progress"]:
+    if not sys.stderr.isatty():
+        yield lambda done, total, phase: None
+        return
+    with Console(stderr=True).status("Scanning…") as status:
+        yield lambda done, total, phase: status.update(f"{PROGRESS_PHASES[phase]} {done}/{total}…")
 
 
 def render_metrics(metrics: "Metrics") -> None:
