@@ -180,7 +180,7 @@ Undo is refused if a moved file changed or its original path is occupied. JFO is
 
 To classify files, JFO sends Jev:
 
-- filenames and bounded extracted text samples;
+- filenames and bounded extracted text samples (discovery samples at most 200 files);
 - corpus word and document-frequency counts;
 - candidate folder names and their local source evidence;
 - applicable descriptions, context, and rules.
@@ -207,7 +207,7 @@ Redaction happens before extracted evidence enters the cache and again at the fi
 
 MarkItDown is installed with only its local parsing extras: PDF, Word, PowerPoint, Excel, and Outlook. JFO registers only MarkItDown's local document converters (text, HTML, RSS, ZIP, Office, notebooks, PDF, Outlook, EPUB, and CSV), so audio is never transcribed even if the speech-recognition packages are installed. JFO retains only the configured first page-marked sections when page or slide boundaries survive conversion, and always enforces the character limit.
 
-MarkItDown 0.1.7 does not expose a stop-after-N-pages conversion API, so the initial conversion may still process the complete document. The local cache prevents repeat conversion when filename, size, modification time, and extraction settings are unchanged.
+MarkItDown 0.1.7 does not expose a stop-after-N-pages conversion API, so the initial conversion may still process the complete document. Files over 32 MB are not converted in full: text-like files (CSV, TSV, TXT, Markdown, JSON, log, XML, HTML) contribute the decoded text of their first `8 × --max-chars` bytes, with HTML converted to Markdown, and every other format contributes only its filename (`filename_too_large`). The local cache prevents repeat conversion when filename, size, modification time, and extraction settings are unchanged.
 
 ## Measure performance
 

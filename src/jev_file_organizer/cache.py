@@ -17,6 +17,7 @@ class ExtractionCache:
         refresh: bool = False,
         max_pages: int = 5,
         max_chars: int = 12_000,
+        max_convert_bytes: int = 32 * 1024 * 1024,
         policy_key: str = "",
     ) -> None:
         self.root = root
@@ -25,6 +26,7 @@ class ExtractionCache:
         self.refresh = refresh
         self.max_pages = max_pages
         self.max_chars = max_chars
+        self.max_convert_bytes = max_convert_bytes
         self.policy_key = policy_key
         self.hits = 0
         self.misses = 0
@@ -130,7 +132,7 @@ class ExtractionCache:
         return (
             f"v{CACHE_VERSION}:{stat.st_size}:{stat.st_mtime_ns}:"
             f"{self.max_pages}:{self.max_chars}"
-            f":{self.policy_key}"
+            f":{self.policy_key}{':bounded' if stat.st_size > self.max_convert_bytes else ''}"
         )
 
     def _keep(self, path: Path, entry: dict[str, object]) -> None:
