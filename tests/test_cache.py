@@ -284,8 +284,13 @@ def test_symlinked_state_directory_is_refused(tmp_path: Path) -> None:
     base.parent.mkdir(parents=True, exist_ok=True)
     base.symlink_to(foreign)
 
-    with pytest.raises(OSError, match="symlinked"):
-        TextExtractor(tmp_path)
+    (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
+
+    for command in (["payloads", str(tmp_path)], ["cache", "clear", "--all"]):
+        result = CliRunner().invoke(app, command)
+        assert result.exit_code != 0
+        assert "symlinked JFO state directory" in result.output
+        assert isinstance(result.exception, SystemExit)
     assert list(foreign.iterdir()) == []
 
 

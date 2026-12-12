@@ -30,7 +30,7 @@ def state_directories() -> set[Path]:
 def managed(base: Path, *parts: str) -> Path:
     for count in range(len(parts) + 1):
         if (directory := base.joinpath(*parts[:count])).is_symlink():
-            raise OSError(f"refusing symlinked JFO state directory: {directory}")
+            raise ValueError(f"refusing symlinked JFO state directory: {directory}")
     return base.joinpath(*parts)
 
 

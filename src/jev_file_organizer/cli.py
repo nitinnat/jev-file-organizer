@@ -321,7 +321,11 @@ def clear_cache(
     from .cache import clear_all_caches, clear_caches
 
     if everything:
-        console.print(f"[green]Removed {clear_all_caches()}.[/green]")
+        try:
+            removed_home = clear_all_caches()
+        except ValueError as error:
+            raise typer.BadParameter(str(error)) from error
+        console.print(f"[green]Removed {removed_home}.[/green]")
         return
     removed = clear_caches(validated_root(path))
     console.print(f"[green]Removed {removed} cache file(s).[/green]")
@@ -586,6 +590,12 @@ def validated_root(path: Path) -> Path:
     root = path.expanduser().resolve()
     if not root.is_dir():
         raise typer.BadParameter(f"not a directory: {root}")
+    from .state import cache_directory, plan_directory
+
+    try:
+        cache_directory(root), plan_directory(root)
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
     return root
 
 
