@@ -1,7 +1,7 @@
 import weakref
 from pathlib import Path
 
-from jev_file_organizer import cache
+from jev_file_organizer import cache, organizer
 from jev_file_organizer.cache import cache_paths
 from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance, load_privacy_policy
@@ -252,3 +252,18 @@ def test_planning_reports_progress_until_every_file_is_routed(tmp_path: Path) ->
 
     assert [done for done, _, _ in calls] == sorted(done for done, _, _ in calls)
     assert calls[-1] == (2, 2, "done")
+
+
+def test_planning_flushes_the_cache_periodically(tmp_path: Path, monkeypatch) -> None:
+    make_folder_tree(tmp_path, folders=3, files=2)
+    monkeypatch.setattr(organizer, "FLUSH_SECONDS", 0.0)
+    cached_before_call = []
+
+    class SnapshotClassifier(CachingClassifier):
+        def classify(self, parent, evidence, destinations, threshold, guidance):
+            cached_before_call.append(len(cache_paths(tmp_path)))
+            return super().classify(parent, evidence, destinations, threshold, guidance)
+
+    create_plan(tmp_path, SnapshotClassifier(), TextExtractor(tmp_path), 0.7)
+
+    assert cached_before_call == [0, 1, 2]

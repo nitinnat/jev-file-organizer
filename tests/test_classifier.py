@@ -3,6 +3,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from jev_file_organizer.classifier import JevClassifier
 from jev_file_organizer.discovery import DiscoveryCorpus, WordStat
 from jev_file_organizer.folder_config import FolderGuidance
@@ -190,3 +192,26 @@ def test_concurrent_classification_redacts_on_the_main_thread(tmp_path: Path, mo
 
     assert sanitizing == {threading.main_thread()}
     assert threading.main_thread() not in client.threads
+
+
+class FailingClient:
+    def system_one(self, state, questions):
+        if state["file"]["filename"] == "0.txt":
+            raise RuntimeError("Jev unavailable")
+        time.sleep(3)
+
+
+def test_classification_failure_does_not_wait_for_in_flight_requests(tmp_path: Path) -> None:
+    classifier = JevClassifier("test-key", "jev-test", concurrency=4)
+    classifier._client = FailingClient()
+    started = time.perf_counter()
+
+    with pytest.raises(RuntimeError):
+        classifier.classify(
+            tmp_path,
+            [FileEvidence(tmp_path / f"{index}.txt", "text", "markitdown") for index in range(8)],
+            [FolderOption(tmp_path / "Travel")],
+            0.7,
+        )
+
+    assert time.perf_counter() - started < 1

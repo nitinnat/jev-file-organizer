@@ -34,7 +34,7 @@ class JevClassifier:
         self._client = TypeSafeClient(
             api_key=api_key,
             model=model,
-            retry=RetryPolicy(max_retries=3, backoff_max=8.0, timeout=10.0),
+            retry=RetryPolicy(max_retries=3, backoff_max=2.0, timeout=25.0),
         )
         self._concurrency = concurrency
         self.cache_namespace = f"{model}:classification-v{CLASSIFICATION_PROMPT_VERSION}"
@@ -135,7 +135,8 @@ class JevClassifier:
         self, states: Iterable[object], questions: dict[str, Noul]
     ) -> Iterator[SystemOneResponse]:
         in_flight: deque[Future[SystemOneResponse]] = deque()
-        with ThreadPoolExecutor(self._concurrency) as pool:
+        pool = ThreadPoolExecutor(self._concurrency)
+        try:
             for state in states:
                 in_flight.append(
                     pool.submit(self._client.system_one, state=state, questions=questions)
@@ -144,6 +145,8 @@ class JevClassifier:
                     yield in_flight.popleft().result()
             while in_flight:
                 yield in_flight.popleft().result()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def discover(
         self,
