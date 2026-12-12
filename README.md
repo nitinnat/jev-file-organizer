@@ -247,6 +247,15 @@ JFO_TARGET=/absolute/path docker compose run --rm jfo
 
 The project supports Python 3.12 and 3.13. See `ROADMAP.md` for correction learning, richer explanations, scale controls, and public distribution work.
 
+## Formal verification
+
+[`specs/PlanLifecycle.tla`](specs/PlanLifecycle.tla) is a TLA+ model of how plans are applied, undone, and recovered after a kill, Ctrl-C, or power loss while other processes touch the folder. It checks that no file is lost, no outside file is overwritten, the plan status always matches the tree, and interrupted plans recover. Run it with Java 11 or newer:
+
+```bash
+scripts/check_tla.sh            # check the model
+scripts/check_tla.sh --mutants  # confirm the check catches deliberate bugs
+```
+
 ## Public release status
 
 Before the first public release, the project still needs:
