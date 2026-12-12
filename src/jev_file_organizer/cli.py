@@ -147,7 +147,7 @@ def doctor(
 ) -> None:
     """Check the installation, credentials, and current folder without changing files."""
     root = validated_root(path)
-    api_configured = resolve_api_key() is not None
+    api_configured = configured_api_key() is not None
     checks = [
         ("JFO", version(PACKAGE_NAME), True),
         ("Python", sys.version.split()[0], (3, 12) <= sys.version_info[:2] < (3, 14)),
@@ -650,8 +650,15 @@ def parse_thresholds(value: str, selected: float) -> tuple[float, ...]:
     return tuple(sorted(thresholds))
 
 
+def configured_api_key() -> str | None:
+    try:
+        return resolve_api_key()
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+
+
 def require_api_key() -> str:
-    if api_key := resolve_api_key():
+    if api_key := configured_api_key():
         return api_key
     console.print(
         "[red]No TypeSafe API key found.[/red] Run [cyan]jfo configure[/cyan] or set "

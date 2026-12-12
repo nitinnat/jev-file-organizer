@@ -56,7 +56,7 @@ socket.socket.connect = refuse
 
 from jev_file_organizer.extraction import TextExtractor
 
-extractor = TextExtractor(cache_enabled=False)
+extractor = TextExtractor(Path(sys.argv[1]).parent, cache_enabled=False)
 for name in sys.argv[1:]:
     evidence = extractor.extract(Path(name))
     print(evidence.extraction)

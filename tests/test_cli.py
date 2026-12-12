@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 import jev_file_organizer.classifier as classifier_module
 import jev_file_organizer.cli as cli
+from jev_file_organizer import config
 from jev_file_organizer.cli import app
 from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance
@@ -54,6 +55,22 @@ def test_doctor_reports_missing_credentials(tmp_path: Path, monkeypatch) -> None
 
     assert result.exit_code == 1
     assert "missing; run jfo configure" in result.stdout
+
+
+def test_doctor_rejects_symlinked_credentials_without_traceback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    path = config.config_path()
+    path.parent.mkdir(parents=True)
+    (tmp_path / "elsewhere.json").write_text('{"typesafe_api_key": "x"}', encoding="utf-8")
+    path.symlink_to(tmp_path / "elsewhere.json")
+
+    result = runner.invoke(app, ["doctor", "--path", str(tmp_path)])
+
+    assert result.exit_code == 2
+    output = " ".join(click.unstyle(result.output).replace("│", "").split())
+    assert "refusing API key file" in output
 
 
 def test_help_shows_intelligent_default_opt_out() -> None:

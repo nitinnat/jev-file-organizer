@@ -32,7 +32,9 @@ def resolve_api_key() -> str | None:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
+    except OSError as error:
+        raise ValueError(f"refusing API key file {path}: {error.strerror}") from error
     with os.fdopen(descriptor, encoding="utf-8") as file:
         if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-            raise OSError(f"{path} is not a regular file")
+            raise ValueError(f"refusing API key file {path}: not a regular file")
         return json.load(file).get("typesafe_api_key")
