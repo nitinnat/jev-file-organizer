@@ -96,6 +96,10 @@ def main(
             help="Root destination names, comma-separated or supplied more than once.",
         ),
     ] = None,
+    concurrency: Annotated[
+        int,
+        typer.Option("--concurrency", min=1, max=16, help="Parallel Jev requests per folder."),
+    ] = 4,
     verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Show diagnostic logs.")] = False,
 ) -> None:
     if show_version:
@@ -118,6 +122,7 @@ def main(
         refresh_cache,
         include_hidden,
         collision,
+        concurrency,
         parse_folder_names(folders or []),
     )
 
@@ -517,6 +522,7 @@ def run(
     refresh_cache: bool,
     include_hidden: bool,
     collision: str,
+    concurrency: int,
     requested_folders: tuple[str, ...] = (),
 ) -> None:
     from typesafe_sdk import TypeSafeAPIError
@@ -531,7 +537,7 @@ def run(
         raise typer.BadParameter("collision must be 'skip' or 'rename'")
     api_key = require_api_key()
     privacy = privacy_policy(root)
-    classifier = JevClassifier(api_key, model, privacy)
+    classifier = JevClassifier(api_key, model, privacy, concurrency)
     try:
         extractor = TextExtractor(
             root,

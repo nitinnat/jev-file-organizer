@@ -1,11 +1,17 @@
+import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+
+from jev_file_organizer import cache, organizer
 from jev_file_organizer.cache import cache_paths
 from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance, load_privacy_policy
 from jev_file_organizer.models import Decision, DecisionStatus, FileEvidence, FolderOption
 from jev_file_organizer.organizer import create_intelligent_plan, create_plan
 from jev_file_organizer.plans import resolve_collisions
+from jev_file_organizer.privacy import PrivacyError
 
 
 class KeywordClassifier:
@@ -184,3 +190,103 @@ def test_planning_drops_cache_entries_of_newly_excluded_files(tmp_path: Path) ->
     cached = "".join(path.read_text(encoding="utf-8") for path in cache_paths(tmp_path))
     assert "keep-text" in cached
     assert "drop-text" not in cached
+
+
+def make_folder_tree(root: Path, folders: int, files: int) -> None:
+    for folder in range(folders):
+        (root / f"Project{folder}" / "Reports").mkdir(parents=True)
+        for index in range(files):
+            (root / f"Project{folder}" / f"note{index}.txt").write_text("misc", encoding="utf-8")
+
+
+class CachingClassifier(KeywordClassifier):
+    cache_namespace = "keyword"
+
+
+def test_planning_writes_each_cache_file_once(tmp_path: Path, monkeypatch) -> None:
+    make_folder_tree(tmp_path, folders=12, files=2)
+    writes = []
+    write_private = cache.write_private
+    monkeypatch.setattr(
+        cache, "write_private", lambda path, text: writes.append(path) or write_private(path, text)
+    )
+
+    create_plan(tmp_path, CachingClassifier(), TextExtractor(tmp_path), 0.7)
+
+    assert len(cache_paths(tmp_path)) == 12
+    assert sorted(writes) == sorted(cache_paths(tmp_path))
+
+
+class CountingExtractor(TextExtractor):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root, cache_enabled=False)
+        self.live: weakref.WeakSet[FileEvidence] = weakref.WeakSet()
+        self.peak = 0
+
+    def extract(self, path: Path) -> FileEvidence:
+        evidence = super().extract(path)
+        self.live.add(evidence)
+        self.peak = max(self.peak, len(self.live))
+        return evidence
+
+
+def test_planning_extracts_one_folder_at_a_time(tmp_path: Path) -> None:
+    make_folder_tree(tmp_path, folders=10, files=3)
+    extractor = CountingExtractor(tmp_path)
+
+    decisions, _ = create_plan(tmp_path, KeywordClassifier(), extractor, 0.7)
+
+    assert len(decisions) == 30
+    assert extractor.peak <= 6
+
+
+def test_planning_reports_progress_until_every_file_is_routed(tmp_path: Path) -> None:
+    (tmp_path / "Work" / "Reports").mkdir(parents=True)
+    (tmp_path / "report.txt").write_text("Work Reports", encoding="utf-8")
+    (tmp_path / "other.txt").write_text("misc", encoding="utf-8")
+    calls = []
+
+    create_intelligent_plan(
+        tmp_path,
+        KeywordClassifier(),
+        TextExtractor(tmp_path),
+        0.7,
+        on_progress=lambda done, total, phase: calls.append((done, total, phase)),
+    )
+
+    assert [done for done, _, _ in calls] == sorted(done for done, _, _ in calls)
+    assert calls[-1] == (2, 2, "done")
+
+
+def test_planning_flushes_the_cache_periodically(tmp_path: Path, monkeypatch) -> None:
+    make_folder_tree(tmp_path, folders=3, files=2)
+    monkeypatch.setattr(organizer, "FLUSH_SECONDS", 0.0)
+    cached_before_call = []
+
+    class SnapshotClassifier(CachingClassifier):
+        def classify(self, parent, evidence, destinations, threshold, guidance):
+            cached_before_call.append(len(cache_paths(tmp_path)))
+            return super().classify(parent, evidence, destinations, threshold, guidance)
+
+    create_plan(tmp_path, SnapshotClassifier(), TextExtractor(tmp_path), 0.7)
+
+    assert cached_before_call == [0, 1, 2]
+
+
+def test_privacy_error_keeps_only_checkpointed_cache_entries(tmp_path: Path, monkeypatch) -> None:
+    make_folder_tree(tmp_path, folders=2, files=2)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(organizer, "time", SimpleNamespace(perf_counter=lambda: clock.now))
+
+    class SlowThenPrivateClassifier(CachingClassifier):
+        def classify(self, parent, evidence, destinations, threshold, guidance):
+            if parent.name == "Project1":
+                raise PrivacyError("privacy redaction timed out")
+            clock.now += organizer.FLUSH_SECONDS
+            return super().classify(parent, evidence, destinations, threshold, guidance)
+
+    with pytest.raises(PrivacyError):
+        create_plan(tmp_path, SlowThenPrivateClassifier(), TextExtractor(tmp_path), 0.7)
+
+    [saved] = cache_paths(tmp_path)
+    assert '"classifications"' in saved.read_text(encoding="utf-8")

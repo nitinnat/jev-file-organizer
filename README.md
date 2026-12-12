@@ -145,6 +145,7 @@ Important controls:
 | `--cache / --no-cache` | Enable or disable the local extraction cache |
 | `--refresh-cache` | Re-extract files and replace cached evidence |
 | `--collision skip\|rename` | Handle an occupied destination name |
+| `--concurrency N` | Send up to N Jev requests at once, from 1 to 16 (default 4) |
 | `--verbose` | Show extraction and Jev request diagnostics |
 
 ## Add your own organization rules
