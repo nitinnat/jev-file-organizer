@@ -174,6 +174,7 @@ This is a read-only audit and does not call Jev. It shows the evidence that prod
 | `--refresh-cache` | Re-extract files and replace matching cache entries. |
 | `--collision skip\|rename` | Skip occupied destinations or choose a safe alternate name. |
 | `--include-hidden` | Include hidden files and folders. |
+| `--concurrency N` | Send up to N Jev requests in parallel, from 1 to 16 (default 4). Lower it if Jev rate-limits you. |
 | `-v, --verbose` | Show extraction and Jev request diagnostics. |
 | `--model TEXT` | Select a Jev model alias or pinned version. |
 

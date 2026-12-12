@@ -1,5 +1,7 @@
+import weakref
 from pathlib import Path
 
+from jev_file_organizer import cache
 from jev_file_organizer.cache import cache_paths
 from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance, load_privacy_policy
@@ -184,3 +186,69 @@ def test_planning_drops_cache_entries_of_newly_excluded_files(tmp_path: Path) ->
     cached = "".join(path.read_text(encoding="utf-8") for path in cache_paths(tmp_path))
     assert "keep-text" in cached
     assert "drop-text" not in cached
+
+
+def make_folder_tree(root: Path, folders: int, files: int) -> None:
+    for folder in range(folders):
+        (root / f"Project{folder}" / "Reports").mkdir(parents=True)
+        for index in range(files):
+            (root / f"Project{folder}" / f"note{index}.txt").write_text("misc", encoding="utf-8")
+
+
+class CachingClassifier(KeywordClassifier):
+    cache_namespace = "keyword"
+
+
+def test_planning_writes_each_cache_file_once(tmp_path: Path, monkeypatch) -> None:
+    make_folder_tree(tmp_path, folders=12, files=2)
+    writes = []
+    write_private = cache.write_private
+    monkeypatch.setattr(
+        cache, "write_private", lambda path, text: writes.append(path) or write_private(path, text)
+    )
+
+    create_plan(tmp_path, CachingClassifier(), TextExtractor(tmp_path), 0.7)
+
+    assert len(cache_paths(tmp_path)) == 12
+    assert sorted(writes) == sorted(cache_paths(tmp_path))
+
+
+class CountingExtractor(TextExtractor):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root, cache_enabled=False)
+        self.live: weakref.WeakSet[FileEvidence] = weakref.WeakSet()
+        self.peak = 0
+
+    def extract(self, path: Path) -> FileEvidence:
+        evidence = super().extract(path)
+        self.live.add(evidence)
+        self.peak = max(self.peak, len(self.live))
+        return evidence
+
+
+def test_planning_extracts_one_folder_at_a_time(tmp_path: Path) -> None:
+    make_folder_tree(tmp_path, folders=10, files=3)
+    extractor = CountingExtractor(tmp_path)
+
+    decisions, _ = create_plan(tmp_path, KeywordClassifier(), extractor, 0.7)
+
+    assert len(decisions) == 30
+    assert extractor.peak <= 6
+
+
+def test_planning_reports_progress_until_every_file_is_routed(tmp_path: Path) -> None:
+    (tmp_path / "Work" / "Reports").mkdir(parents=True)
+    (tmp_path / "report.txt").write_text("Work Reports", encoding="utf-8")
+    (tmp_path / "other.txt").write_text("misc", encoding="utf-8")
+    calls = []
+
+    create_intelligent_plan(
+        tmp_path,
+        KeywordClassifier(),
+        TextExtractor(tmp_path),
+        0.7,
+        on_progress=lambda done, total, phase: calls.append((done, total, phase)),
+    )
+
+    assert [done for done, _, _ in calls] == sorted(done for done, _, _ in calls)
+    assert calls[-1] == (2, 2, "done")

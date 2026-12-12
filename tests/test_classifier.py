@@ -1,3 +1,5 @@
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -5,6 +7,7 @@ from jev_file_organizer.classifier import JevClassifier
 from jev_file_organizer.discovery import DiscoveryCorpus, WordStat
 from jev_file_organizer.folder_config import FolderGuidance
 from jev_file_organizer.models import DecisionStatus, FileEvidence, FolderOption
+from jev_file_organizer.privacy import PrivacyPolicy
 
 
 class FakeDiscoveryClient:
@@ -108,7 +111,7 @@ class FakeClassificationClient:
 def test_jev_classification_uses_independent_folder_fit_probabilities(
     tmp_path: Path,
 ) -> None:
-    classifier = JevClassifier.__new__(JevClassifier)
+    classifier = JevClassifier("test-key", "jev-test")
     classifier._client = FakeClassificationClient()
     evidence = [
         FileEvidence(tmp_path / "invoice.pdf", "invoice total", "markitdown"),
@@ -132,3 +135,58 @@ def test_jev_classification_uses_independent_folder_fit_probabilities(
     assert decisions[0].status == DecisionStatus.MOVE
     assert decisions[1].confidence == 0.41
     assert decisions[1].status == DecisionStatus.LOW_CONFIDENCE
+
+
+class SlowClient:
+    def __init__(self) -> None:
+        self.threads: set[threading.Thread] = set()
+
+    def system_one(self, state, questions):
+        self.threads.add(threading.current_thread())
+        index = int(state["file"]["filename"].removesuffix(".txt"))
+        time.sleep(0.02 * (8 - index))
+        fit = {"folder_0": index / 10, "folder_1": 1 - index / 10}
+        return SimpleNamespace(
+            nouls={key: SimpleNamespace(noul=fit[key]) for key in questions},
+            request_id=f"request-{index}",
+        )
+
+
+def classify_slowly(tmp_path: Path, concurrency: int, privacy: PrivacyPolicy | None = None):
+    classifier = JevClassifier("test-key", "jev-test", privacy, concurrency)
+    classifier._client = client = SlowClient()
+    started = time.perf_counter()
+    decisions = classifier.classify(
+        tmp_path,
+        [FileEvidence(tmp_path / f"{index}.txt", "text", "markitdown") for index in range(8)],
+        [FolderOption(tmp_path / "Travel"), FolderOption(tmp_path / "Finance")],
+        0.7,
+    )
+    return decisions, time.perf_counter() - started, client
+
+
+def test_concurrent_classification_matches_sequential_decisions(tmp_path: Path) -> None:
+    sequential, sequential_seconds, _ = classify_slowly(tmp_path, 1)
+    concurrent, concurrent_seconds, _ = classify_slowly(tmp_path, 4)
+
+    assert concurrent == sequential
+    assert [decision.request_id for decision in concurrent] == [
+        f"request-{index}" for index in range(8)
+    ]
+    assert concurrent_seconds < sequential_seconds / 2
+
+
+def test_concurrent_classification_redacts_on_the_main_thread(tmp_path: Path, monkeypatch) -> None:
+    sanitizing: set[threading.Thread] = set()
+    sanitize = PrivacyPolicy.sanitize
+
+    def recording_sanitize(self, value):
+        sanitizing.add(threading.current_thread())
+        return sanitize(self, value)
+
+    monkeypatch.setattr(PrivacyPolicy, "sanitize", recording_sanitize)
+
+    _, _, client = classify_slowly(tmp_path, 4, PrivacyPolicy(redact_patterns=("secret",)))
+
+    assert sanitizing == {threading.main_thread()}
+    assert threading.main_thread() not in client.threads

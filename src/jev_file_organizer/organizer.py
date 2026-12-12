@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -24,6 +25,8 @@ from .scanner import child_folders, creatable, scan
 logger = logging.getLogger(__name__)
 
 Selection = tuple[list[FolderBatch], list[Path], tuple[Path, ...]]
+Progress = Callable[[int, int, str], None]
+FLUSH_SECONDS = 30.0
 
 
 class Classifier(Protocol):
@@ -89,11 +92,11 @@ def create_intelligent_plan(
     requested_folders: tuple[str, ...] = (),
     privacy: PrivacyPolicy | None = None,
     selection: Selection | None = None,
+    on_progress: Progress = lambda done, total, phase: None,
 ) -> PlanningResult:
-    started = time.perf_counter()
+    started = flushed = time.perf_counter()
     all_proposed: list[ProposedFolder] = []
     outcomes: dict[Path, Decision] = {}
-    source_order: list[Path] = []
     routes: dict[Path, list[Hop]] = {}
     privacy = privacy or PrivacyPolicy()
     omitted_candidates = 0
@@ -104,21 +107,23 @@ def create_intelligent_plan(
             include_hidden=include_hidden,
             include_without_destinations=discover_folders or bool(requested_folders),
         )
-        pending: dict[Path, list[FileEvidence]] = {}
+        unextracted = {batch.parent: batch.files for batch in batches if batch.files}
+        routed: dict[Path, list[FileEvidence]] = {}
         destinations = {batch.parent: batch.destinations for batch in batches}
-        for batch in batches:
-            if batch.files:
-                pending[batch.parent] = [extractor.extract(path) for path in batch.files]
-                source_order.extend(batch.files)
+        source_order = [path for files in unextracted.values() for path in files]
+        done = 0
 
         index = FolderIndex(folders) if discover_folders else None
         # claim: 2026-10-03-complete-hierarchical-routing
-        while pending:
+        while unextracted or routed:
             parent = min(
-                pending,
+                unextracted.keys() | routed.keys(),
                 key=lambda path: (len(path.relative_to(root).parts), str(path)),
             )
-            evidence = pending.pop(parent)
+            on_progress(done, len(source_order), "extract")
+            evidence = [extractor.extract(path) for path in unextracted.pop(parent, ())]
+            evidence += routed.pop(parent, [])
+            on_progress(done, len(source_order), "classify")
             guidance = load_guidance(root, parent)
             # claim: 2026-09-23-explicit-folder-option
             requested = requested_folders if parent == root else ()
@@ -224,6 +229,7 @@ def create_intelligent_plan(
             )
             all_proposed.extend(supported)
             evidence_by_source = {item.path: item for item in evidence}
+            done += len(evidence)
             for decision in batch_decisions:
                 previous = outcomes.get(decision.source)
                 if decision.status != DecisionStatus.MOVE or decision.destination is None:
@@ -247,10 +253,14 @@ def create_intelligent_plan(
 
                 next_parent = decision.destination.parent
                 if next_parent in child_paths:
-                    pending.setdefault(next_parent, []).append(evidence_by_source[decision.source])
+                    routed.setdefault(next_parent, []).append(evidence_by_source[decision.source])
+                    done -= 1
 
-            extractor.flush()
+            if time.perf_counter() - flushed >= FLUSH_SECONDS:
+                extractor.flush()
+                flushed = time.perf_counter()
         extractor.cache.reconcile()
+        on_progress(done, len(source_order), "done")
     except PrivacyError:
         raise
     except BaseException:

@@ -55,9 +55,10 @@ class CaptureClient:
 
 def test_classifier_redacts_every_outbound_string(tmp_path: Path) -> None:
     client = CaptureClient()
-    classifier = JevClassifier.__new__(JevClassifier)
+    classifier = JevClassifier(
+        "test-key", "jev-test", PrivacyPolicy(redact_patterns=(r"secret-\d+",))
+    )
     classifier._client = client
-    classifier._privacy = PrivacyPolicy(redact_patterns=(r"secret-\d+",))
 
     classifier.classify(
         tmp_path,
