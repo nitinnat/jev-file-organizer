@@ -1,6 +1,9 @@
+import os
 from pathlib import Path
 
-from jev_file_organizer.discovery import DiscoveryCorpus, build_corpus, folder_key
+import pytest
+
+from jev_file_organizer.discovery import DiscoveryCorpus, FolderIndex, build_corpus, name_variants
 from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance
 from jev_file_organizer.models import (
@@ -29,7 +32,8 @@ def test_corpus_sends_counts_and_builds_candidate_names(tmp_path: Path) -> None:
 
     corpus = build_corpus(
         evidence,
-        reserved=set(),
+        tmp_path,
+        FolderIndex((tmp_path,)),
         configured_names=("Vendor Bills",),
     )
 
@@ -52,7 +56,7 @@ def test_candidate_names_prefer_repeated_groups_and_supported_file_types(
         FileEvidence(tmp_path / "tool-two.dmg", "tool-two.dmg", "filename_unsupported"),
     ]
 
-    corpus = build_corpus(evidence, reserved=set())
+    corpus = build_corpus(evidence, tmp_path, FolderIndex((tmp_path,)))
 
     assert "Screenshots" in corpus.candidate_names
     assert "Software Installers" in corpus.candidate_names
@@ -64,7 +68,8 @@ def test_candidate_names_prefer_repeated_groups_and_supported_file_types(
 def test_existing_folder_names_are_not_proposed(tmp_path: Path) -> None:
     corpus = build_corpus(
         [FileEvidence(tmp_path / "invoice.txt", "invoice payment", "markitdown")],
-        reserved={folder_key("Finance")},
+        tmp_path,
+        FolderIndex((tmp_path, tmp_path / "Finance")),
     )
 
     assert "Finance" not in corpus.candidate_names
@@ -79,7 +84,8 @@ def test_repeated_words_in_one_filename_count_as_one_file(tmp_path: Path) -> Non
                 "markitdown",
             )
         ],
-        reserved=set(),
+        tmp_path,
+        FolderIndex((tmp_path,)),
     )
 
     assert "Quarterly" not in corpus.candidate_names
@@ -217,8 +223,9 @@ def test_candidate_cap_keeps_content_categories_over_filename_noise(tmp_path: Pa
         for index, content in enumerate(contents)
     ]
 
-    capped = build_corpus(evidence, reserved=set(), max_candidates=2)
-    uncapped = build_corpus(evidence, reserved=set())
+    index = FolderIndex((tmp_path,))
+    capped = build_corpus(evidence, tmp_path, index, max_candidates=2)
+    uncapped = build_corpus(evidence, tmp_path, index)
 
     assert capped.candidate_names == ("Medical", "Travel")
     assert capped.omitted_candidates == 1
@@ -256,7 +263,7 @@ class RecordingClassifier:
                 (
                     option.path
                     for option in destinations
-                    if folder_key(option.path.name) in item.content
+                    if name_variants(option.path.name) & set(item.content.split())
                 ),
                 None,
             )
@@ -373,3 +380,104 @@ def test_folders_in_unrelated_branches_do_not_block_candidates(tmp_path: Path) -
     )
 
     assert "Docs" in classifier.candidates[tmp_path / "ProjectB"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize(("discover_folders", "planned"), [(False, 0), (True, 2)])
+def test_unreadable_sibling_folder_does_not_abort_planning(
+    tmp_path: Path, discover_folders: bool, planned: int
+) -> None:
+    write_files(tmp_path / "Inbox", ["receipt-one.txt", "receipt-two.txt"], "receipt total")
+    (tmp_path / "Locked").mkdir(mode=0)
+
+    result = create_intelligent_plan(
+        tmp_path,
+        RecordingClassifier(),
+        TextExtractor(tmp_path, cache_enabled=False),
+        threshold=0.7,
+        discover_folders=discover_folders,
+    )
+
+    assert len(result.decisions) == planned
+
+
+def test_unavailable_names_do_not_use_candidate_slots(tmp_path: Path) -> None:
+    configured = tuple(f"Name{index:02}" for index in range(16))
+    for name in configured:
+        (tmp_path / name).write_text("", encoding="utf-8")
+    evidence = [
+        FileEvidence(tmp_path / f"{letter}.txt", "course lecture", "markitdown")
+        for letter in "ab"
+    ]
+
+    corpus = build_corpus(evidence, tmp_path, FolderIndex((tmp_path,)), configured)
+
+    assert corpus.candidate_names == ("Education",)
+    assert corpus.omitted_candidates == 0
+
+
+@pytest.mark.parametrize(
+    ("folder", "candidate", "blocked"),
+    [
+        ("Cases", "Case", True),
+        ("House", "Houses", True),
+        ("Policy", "Policies", True),
+        ("Boxes", "Box", True),
+        ("Glasses", "Glass", True),
+        ("Taxes", "Tax", True),
+        ("Recipes", "Recipe", True),
+        ("Plans", "Planes", False),
+        ("News", "New", False),
+        ("Notes", "Not", False),
+    ],
+)
+def test_singular_and_plural_folder_names_match(
+    tmp_path: Path, folder: str, candidate: str, blocked: bool
+) -> None:
+    corpus = build_corpus(
+        [],
+        tmp_path,
+        FolderIndex((tmp_path, tmp_path / folder)),
+        configured_names=(candidate,),
+    )
+
+    assert (candidate not in corpus.candidate_names) == blocked
+
+
+def test_ancestor_folder_blocks_its_singular_name(tmp_path: Path) -> None:
+    parent = tmp_path / "Cases" / "2025"
+    evidence = [FileEvidence(parent / f"case-{index}.txt", "", "markitdown") for index in (1, 2)]
+
+    corpus = build_corpus(evidence, parent, FolderIndex((tmp_path, tmp_path / "Cases", parent)))
+
+    assert "Case" not in corpus.candidate_names
+
+
+def test_requested_folders_skip_symlinks_and_ignored_files(tmp_path: Path) -> None:
+    write_files(tmp_path, ["travel-one.txt", "travel-two.txt"], ".jfo.toml archive travel")
+    (tmp_path / "Archive").symlink_to(tmp_path / "missing")
+
+    result = create_intelligent_plan(
+        tmp_path,
+        RecordingClassifier(),
+        TextExtractor(tmp_path, cache_enabled=False),
+        threshold=0.7,
+        include_hidden=True,
+        discover_folders=True,
+        requested_folders=(".jfo.toml", "Archive", "Travel"),
+    )
+
+    assert [folder.path.name for folder in result.proposed_folders] == ["Travel"]
+
+
+def test_tied_category_terms_pick_a_stable_reason(tmp_path: Path) -> None:
+    evidence = [
+        FileEvidence(tmp_path / f"{letter}.txt", "flight booking", "markitdown")
+        for letter in "ab"
+    ]
+
+    corpus = build_corpus(evidence, tmp_path, FolderIndex((tmp_path,)))
+
+    assert corpus.candidate_reasons[corpus.candidate_names.index("Travel")] == (
+        "corpus term 'booking' appears in 2 files"
+    )

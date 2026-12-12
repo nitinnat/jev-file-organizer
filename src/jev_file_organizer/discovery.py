@@ -1,9 +1,11 @@
 import re
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 from .models import FileEvidence
+from .scanner import creatable
 
 TOKEN_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9'-]{2,}")
 NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
@@ -38,6 +40,7 @@ FILETYPE_CATEGORIES = {
     "Web Pages": {".htm", ".html"},
 }
 MAX_CANDIDATES = 16
+INVARIANT_NAMES = {"news", "series", "species"}
 NAME_ALIASES = {
     "invoice": "Invoices",
     "policy": "Policies",
@@ -62,9 +65,39 @@ class DiscoveryCorpus:
     omitted_candidates: int = 0
 
 
+class FolderIndex:
+    def __init__(self, folders: tuple[Path, ...]) -> None:
+        self._start = {path: index for index, path in enumerate(folders)}
+        self._end: dict[Path, int] = {}
+        open_folders: list[Path] = []
+        for index, path in enumerate(folders):
+            while open_folders and open_folders[-1] != path.parent:
+                self._end[open_folders.pop()] = index
+            open_folders.append(path)
+        self._end.update((path, len(folders)) for path in open_folders)
+        self._positions: dict[str, list[int]] = {}
+        for index, path in enumerate(folders):
+            for variant in name_variants(path.name):
+                self._positions.setdefault(variant, []).append(index)
+
+    def reserves(self, parent: Path, variants: set[str]) -> bool:
+        start, end = self._start[parent], self._end[parent]
+        for variant in variants:
+            positions = self._positions.get(variant, [])
+            index = bisect_left(positions, start)
+            if index < len(positions) and positions[index] < end:
+                return True
+        return any(
+            variants & name_variants(ancestor.name)
+            for ancestor in parent.parents
+            if ancestor in self._start
+        )
+
+
 def build_corpus(
     evidence: list[FileEvidence],
-    reserved: set[str],
+    parent: Path,
+    index: FolderIndex,
     configured_names: tuple[str, ...] = (),
     max_words: int = 50,
     max_candidates: int = MAX_CANDIDATES,
@@ -95,11 +128,25 @@ def build_corpus(
         WordStat(word, count, document_counts[word])
         for word, count in counts.most_common(max_words)
     )
-    candidates: list[str] = []
-    reasons: list[str] = []
+    candidates: dict[str, str] = {}
+    seen: set[str] = set()
+
+    def add(name: str, reason: str) -> None:
+        cleaned = " ".join(name.split()).strip(" -_")
+        if not NAME_PATTERN.fullmatch(cleaned):
+            return
+        variants = name_variants(cleaned)
+        if (
+            variants & seen
+            or not creatable(parent / cleaned)
+            or index.reserves(parent, variants)
+        ):
+            return
+        seen.update(variants)
+        candidates[cleaned] = reason
 
     for name in configured_names:
-        add_candidate(candidates, reasons, name, "configured in .jfo.toml", reserved)
+        add(name, "configured in .jfo.toml")
 
     categories = []
     for name, keywords in GENERAL_CATEGORIES.items():
@@ -109,44 +156,32 @@ def build_corpus(
             if document_counts[word] >= 2
         ]
         if matches:
-            categories.append((name, *max(matches, key=lambda match: match[1])))
+            categories.append((name, *min(matches, key=lambda match: (-match[1], match[0]))))
     for name, word, documents in sorted(categories, key=lambda item: -item[2]):
-        add_candidate(
-            candidates,
-            reasons,
-            name,
-            f"corpus term '{word}' appears in {documents} files",
-            reserved,
-        )
+        add(name, f"corpus term '{word}' appears in {documents} files")
 
     for name, suffixes in FILETYPE_CATEGORIES.items():
         matches = [(suffix, extensions[suffix]) for suffix in suffixes if extensions[suffix]]
         if sum(count for _, count in matches) >= 2:
-            detail = ", ".join(f"{count} {suffix}" for suffix, count in sorted(matches))
-            add_candidate(candidates, reasons, name, detail, reserved)
+            add(name, ", ".join(f"{count} {suffix}" for suffix, count in sorted(matches)))
 
     repeated = {phrase: count for phrase, count in filename_phrases.items() if count >= 2}
+    bigram_counts: Counter[str] = Counter()
+    for phrase, count in repeated.items():
+        if " " in phrase:
+            for word in phrase.split():
+                bigram_counts[word] = max(bigram_counts[word], count)
     for phrase, count in sorted(
         repeated.items(),
         key=lambda item: (-item[1], -len(item[0].split()), item[0]),
     ):
-        if any(
-            other != phrase and f" {phrase} " in f" {other} " and other_count >= count
-            for other, other_count in repeated.items()
-        ):
-            continue
-        add_candidate(
-            candidates,
-            reasons,
-            NAME_ALIASES.get(phrase, phrase.title()),
-            f"repeated in {count} filenames",
-            reserved,
-        )
+        if bigram_counts[phrase] < count:
+            add(NAME_ALIASES.get(phrase, phrase.title()), f"repeated in {count} filenames")
 
     return DiscoveryCorpus(
         words=stats,
-        candidate_names=tuple(candidates[:max_candidates]),
-        candidate_reasons=tuple(reasons[:max_candidates]),
+        candidate_names=tuple(candidates)[:max_candidates],
+        candidate_reasons=tuple(candidates.values())[:max_candidates],
         omitted_candidates=max(len(candidates) - max_candidates, 0),
     )
 
@@ -159,40 +194,15 @@ def normalize_words(text: str) -> list[str]:
     ]
 
 
-def add_candidate(
-    candidates: list[str],
-    reasons: list[str],
-    name: str,
-    reason: str,
-    reserved: set[str],
-) -> None:
-    cleaned = " ".join(name.split()).strip(" -_")
-    if (
-        not NAME_PATTERN.fullmatch(cleaned)
-        or folder_key(cleaned) in reserved
-        or folder_key(cleaned) in {folder_key(candidate) for candidate in candidates}
-    ):
-        return
-    candidates.append(cleaned)
-    reasons.append(reason)
-
-
-def reserved_names(folders: tuple[Path, ...]) -> dict[Path, set[str]]:
-    keys = {path: folder_key(path.name) for path in folders}
-    lineage: dict[Path, set[str]] = {}
-    for path in folders:
-        lineage[path] = lineage.get(path.parent, set()) | {keys[path]}
-    subtree: dict[Path, set[str]] = {}
-    for path in reversed(folders):
-        subtree.setdefault(path, set()).add(keys[path])
-        subtree.setdefault(path.parent, set()).update(subtree[path])
-    return {path: lineage[path] | subtree[path] for path in folders}
-
-
-def folder_key(name: str) -> str:
+def name_variants(name: str) -> set[str]:
     key = name.casefold()
-    if key.endswith(("ses", "xes", "zes", "ches", "shes")):
-        return key[:-2]
+    variants = {key}
+    if key in INVARIANT_NAMES:
+        return variants
     if key.endswith("s") and not key.endswith(("ss", "us", "is")):
-        return key[:-1]
-    return key
+        variants.add(key[:-1])
+    if key.endswith(("sses", "xes", "zes", "ches", "shes")):
+        variants.add(key[:-2])
+    if key.endswith("ies"):
+        variants.add(key[:-3] + "y")
+    return variants

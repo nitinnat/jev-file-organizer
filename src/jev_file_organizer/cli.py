@@ -15,7 +15,7 @@ from .config import resolve_api_key, save_api_key
 from .folder_config import initialize_configs, load_guidance
 from .models import Decision, DecisionStatus, ProposedFolder
 from .plans import PlanError, PlanStore
-from .scanner import scan, tree_folders
+from .scanner import scan
 
 if TYPE_CHECKING:
     from typesafe_sdk import TypeSafeAPIError
@@ -196,7 +196,7 @@ def candidates(
     include_hidden: Annotated[bool, typer.Option("--include-hidden")] = False,
 ) -> None:
     """Show every locally generated folder candidate before Jev filtering."""
-    from .discovery import MAX_CANDIDATES, build_corpus, reserved_names
+    from .discovery import MAX_CANDIDATES, FolderIndex, build_corpus
     from .extraction import TextExtractor
 
     root = validated_root(path)
@@ -206,18 +206,15 @@ def candidates(
     )
     rows = []
     omitted = 0
-    reserved = reserved_names(tree_folders(root, include_hidden))
+    batches, folders = scan(root, include_hidden=include_hidden, include_without_destinations=True)
+    index = FolderIndex(folders)
     try:
-        for batch in scan(
-            root,
-            include_hidden=include_hidden,
-            include_without_destinations=True,
-        ):
+        for batch in batches:
             evidence = [
                 extractor.extract(file) for file in batch.files if not privacy.excludes(root, file)
             ]
             guidance = load_guidance(root, batch.parent)
-            corpus = build_corpus(evidence, reserved[batch.parent], guidance.candidate_names)
+            corpus = build_corpus(evidence, batch.parent, index, guidance.candidate_names)
             omitted += corpus.omitted_candidates
             rows.extend(
                 (batch.parent.relative_to(root), name, reason)
@@ -264,11 +261,8 @@ def payloads(
     outbound = []
     excluded = []
     try:
-        for batch in scan(
-            root,
-            include_hidden=include_hidden,
-            include_without_destinations=True,
-        ):
+        batches, _ = scan(root, include_hidden=include_hidden, include_without_destinations=True)
+        for batch in batches:
             guidance = load_guidance(root, batch.parent)
             folders = [
                 {
