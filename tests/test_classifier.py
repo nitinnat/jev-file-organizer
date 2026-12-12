@@ -146,7 +146,7 @@ class SlowClient:
     def system_one(self, state, questions):
         self.threads.add(threading.current_thread())
         index = int(state["file"]["filename"].removesuffix(".txt"))
-        time.sleep(0.02 * (8 - index))
+        time.sleep(0.01 * (8 - index))
         fit = {"folder_0": index / 10, "folder_1": 1 - index / 10}
         return SimpleNamespace(
             nouls={key: SimpleNamespace(noul=fit[key]) for key in questions},
@@ -154,28 +154,29 @@ class SlowClient:
         )
 
 
-def classify_slowly(tmp_path: Path, concurrency: int, privacy: PrivacyPolicy | None = None):
-    classifier = JevClassifier("test-key", "jev-test", privacy, concurrency)
-    classifier._client = client = SlowClient()
-    started = time.perf_counter()
-    decisions = classifier.classify(
+def classify_files(classifier: JevClassifier, tmp_path: Path, files: int = 8):
+    return classifier.classify(
         tmp_path,
-        [FileEvidence(tmp_path / f"{index}.txt", "text", "markitdown") for index in range(8)],
+        [FileEvidence(tmp_path / f"{index}.txt", "text", "markitdown") for index in range(files)],
         [FolderOption(tmp_path / "Travel"), FolderOption(tmp_path / "Finance")],
         0.7,
     )
-    return decisions, time.perf_counter() - started, client
+
+
+def classify_slowly(tmp_path: Path, concurrency: int, privacy: PrivacyPolicy | None = None):
+    classifier = JevClassifier("test-key", "jev-test", privacy, concurrency)
+    classifier._client = client = SlowClient()
+    return classify_files(classifier, tmp_path), client
 
 
 def test_concurrent_classification_matches_sequential_decisions(tmp_path: Path) -> None:
-    sequential, sequential_seconds, _ = classify_slowly(tmp_path, 1)
-    concurrent, concurrent_seconds, _ = classify_slowly(tmp_path, 4)
+    sequential, _ = classify_slowly(tmp_path, 1)
+    concurrent, _ = classify_slowly(tmp_path, 4)
 
     assert concurrent == sequential
     assert [decision.request_id for decision in concurrent] == [
         f"request-{index}" for index in range(8)
     ]
-    assert concurrent_seconds < sequential_seconds / 2
 
 
 def test_concurrent_classification_redacts_on_the_main_thread(tmp_path: Path, monkeypatch) -> None:
@@ -188,30 +189,67 @@ def test_concurrent_classification_redacts_on_the_main_thread(tmp_path: Path, mo
 
     monkeypatch.setattr(PrivacyPolicy, "sanitize", recording_sanitize)
 
-    _, _, client = classify_slowly(tmp_path, 4, PrivacyPolicy(redact_patterns=("secret",)))
+    _, client = classify_slowly(tmp_path, 4, PrivacyPolicy(redact_patterns=("secret",)))
 
     assert sanitizing == {threading.main_thread()}
     assert threading.main_thread() not in client.threads
 
 
-class FailingClient:
+class BlockedFirstClient:
+    def __init__(self, files: int, fail_second: bool = False) -> None:
+        self.files = files
+        self.fail_second = fail_second
+        self.release = threading.Event()
+        self.finished = threading.Event()
+        self.started: list[int] = []
+        self.started_after_close: list[int] = []
+        self.closed = False
+        self.released_in_time = False
+
     def system_one(self, state, questions):
-        if state["file"]["filename"] == "0.txt":
+        index = int(state["file"]["filename"].removesuffix(".txt"))
+        self.started.append(index)
+        if self.closed:
+            self.started_after_close.append(index)
+        if index == 0:
+            self.released_in_time = self.release.wait(timeout=5)
+            self.finished.set()
+        elif index == 1 and self.fail_second:
             raise RuntimeError("Jev unavailable")
-        time.sleep(3)
-
-
-def test_classification_failure_does_not_wait_for_in_flight_requests(tmp_path: Path) -> None:
-    classifier = JevClassifier("test-key", "jev-test", concurrency=4)
-    classifier._client = FailingClient()
-    started = time.perf_counter()
-
-    with pytest.raises(RuntimeError):
-        classifier.classify(
-            tmp_path,
-            [FileEvidence(tmp_path / f"{index}.txt", "text", "markitdown") for index in range(8)],
-            [FolderOption(tmp_path / "Travel")],
-            0.7,
+        elif index == self.files - 1:
+            self.release.set()
+        return SimpleNamespace(
+            nouls={key: SimpleNamespace(noul=0.9) for key in questions},
+            request_id=f"request-{index}",
         )
 
-    assert time.perf_counter() - started < 1
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_slow_request_does_not_block_later_requests(tmp_path: Path) -> None:
+    classifier = JevClassifier("test-key", "jev-test", concurrency=2)
+    classifier._client = client = BlockedFirstClient(files=8)
+
+    decisions = classify_files(classifier, tmp_path)
+
+    assert client.released_in_time
+    assert [decision.request_id for decision in decisions] == [
+        f"request-{index}" for index in range(8)
+    ]
+
+
+def test_failed_request_surfaces_while_an_earlier_one_is_in_flight(tmp_path: Path) -> None:
+    classifier = JevClassifier("test-key", "jev-test", concurrency=2)
+    classifier._client = client = BlockedFirstClient(files=8, fail_second=True)
+
+    with pytest.raises(RuntimeError):
+        classify_files(classifier, tmp_path)
+    blocked_when_raised = not client.finished.is_set()
+    classifier.close()
+    client.release.set()
+    client.finished.wait(timeout=5)
+
+    assert blocked_when_raised
+    assert sorted(client.started) == [0, 1]
+    assert client.started_after_close == []

@@ -1,5 +1,8 @@
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from jev_file_organizer import cache, organizer
 from jev_file_organizer.cache import cache_paths
@@ -8,6 +11,7 @@ from jev_file_organizer.folder_config import FolderGuidance, load_privacy_policy
 from jev_file_organizer.models import Decision, DecisionStatus, FileEvidence, FolderOption
 from jev_file_organizer.organizer import create_intelligent_plan, create_plan
 from jev_file_organizer.plans import resolve_collisions
+from jev_file_organizer.privacy import PrivacyError
 
 
 class KeywordClassifier:
@@ -267,3 +271,22 @@ def test_planning_flushes_the_cache_periodically(tmp_path: Path, monkeypatch) ->
     create_plan(tmp_path, SnapshotClassifier(), TextExtractor(tmp_path), 0.7)
 
     assert cached_before_call == [0, 1, 2]
+
+
+def test_privacy_error_keeps_only_checkpointed_cache_entries(tmp_path: Path, monkeypatch) -> None:
+    make_folder_tree(tmp_path, folders=2, files=2)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(organizer, "time", SimpleNamespace(perf_counter=lambda: clock.now))
+
+    class SlowThenPrivateClassifier(CachingClassifier):
+        def classify(self, parent, evidence, destinations, threshold, guidance):
+            if parent.name == "Project1":
+                raise PrivacyError("privacy redaction timed out")
+            clock.now += organizer.FLUSH_SECONDS
+            return super().classify(parent, evidence, destinations, threshold, guidance)
+
+    with pytest.raises(PrivacyError):
+        create_plan(tmp_path, SlowThenPrivateClassifier(), TextExtractor(tmp_path), 0.7)
+
+    [saved] = cache_paths(tmp_path)
+    assert '"classifications"' in saved.read_text(encoding="utf-8")

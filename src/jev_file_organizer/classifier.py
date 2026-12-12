@@ -1,7 +1,6 @@
 import logging
-from collections import deque
-from collections.abc import Iterable, Iterator, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Iterable, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from itertools import islice, zip_longest
 from pathlib import Path
 
@@ -133,18 +132,21 @@ class JevClassifier:
 
     def _send(
         self, states: Iterable[object], questions: dict[str, Noul]
-    ) -> Iterator[SystemOneResponse]:
-        in_flight: deque[Future[SystemOneResponse]] = deque()
+    ) -> list[SystemOneResponse]:
+        pending = enumerate(states)
+        in_flight: dict[Future[SystemOneResponse], int] = {}
+        responses: dict[int, SystemOneResponse] = {}
         pool = ThreadPoolExecutor(self._concurrency)
         try:
-            for state in states:
-                in_flight.append(
-                    pool.submit(self._client.system_one, state=state, questions=questions)
-                )
-                if len(in_flight) == self._concurrency:
-                    yield in_flight.popleft().result()
-            while in_flight:
-                yield in_flight.popleft().result()
+            while True:
+                for index, state in islice(pending, self._concurrency - len(in_flight)):
+                    future = pool.submit(self._client.system_one, state=state, questions=questions)
+                    in_flight[future] = index
+                if not in_flight:
+                    return [responses[index] for index in range(len(responses))]
+                done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                for future in done:
+                    responses[in_flight.pop(future)] = future.result()
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
