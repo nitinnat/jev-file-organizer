@@ -378,9 +378,8 @@ class PlanStore:
                         if not (os.path.lexists(target) or os.path.lexists(staging)):
                             continue
                         require_real_parents(self.root, target)
-                        owned = staged.get(str(target))
-                        remove_owned_folder(target, owned)
-                        if os.path.lexists(staging) and not remove_owned_folder(staging, owned):
+                        remove_owned_folder(target, staged.get(str(target)))
+                        if os.path.lexists(staging) and not remove_empty_folder(staging):
                             logger.warning("[PLAN_ROLLBACK] kept unrecognised folder %s", staging)
                         continue
                     source = Path(source)
@@ -541,6 +540,13 @@ def require_real_parents(root: Path, path: Path) -> None:
 
 def remove_owned_folder(path: Path, recorded: list[int] | None) -> bool:
     if not recorded or identity(path) != recorded or any(path.iterdir()):
+        return False
+    path.rmdir()
+    return True
+
+
+def remove_empty_folder(path: Path) -> bool:
+    if not stat.S_ISDIR(path.lstat().st_mode) or any(path.iterdir()):
         return False
     path.rmdir()
     return True

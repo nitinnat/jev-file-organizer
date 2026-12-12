@@ -999,7 +999,9 @@ def test_plans_command_lists_newest_first(tmp_path: Path) -> None:
     ]
 
 
-def test_a_staging_name_collision_keeps_the_existing_folder(tmp_path: Path, monkeypatch) -> None:
+def test_a_staging_name_collision_keeps_the_existing_folder(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
     existing = tmp_path / ".jfo-01020304"
@@ -1010,16 +1012,16 @@ def test_a_staging_name_collision_keeps_the_existing_folder(tmp_path: Path, monk
     with pytest.raises(PlanError, match="rolled back"):
         store.apply(plan_id)
 
+    assert "kept unrecognised folder" in caplog.text
     assert (existing / "keep.txt").read_text(encoding="utf-8") == "keep"
     assert not (tmp_path / "Finance").exists()
     assert store.load(plan_id)["status"] == "preview"
 
 
-def test_an_unrecorded_staging_folder_is_kept_and_reported(
-    tmp_path: Path, monkeypatch, caplog
-) -> None:
+def test_an_empty_unrecorded_staging_folder_is_removed(tmp_path: Path, monkeypatch, caplog) -> None:
     store = PlanStore(tmp_path)
     plan_id = three_moves(tmp_path)
+    before = snapshot(tmp_path)
     real_mkdir = Path.mkdir
 
     def crash_after_staging(path: Path, *args, **kwargs) -> None:
@@ -1028,15 +1030,13 @@ def test_an_unrecorded_staging_folder_is_kept_and_reported(
             raise KeyboardInterrupt
 
     monkeypatch.setattr(Path, "mkdir", crash_after_staging)
+
     with pytest.raises(KeyboardInterrupt):
         store.apply(plan_id)
-    monkeypatch.undo()
 
-    [kept] = tmp_path.glob(".jfo-*")
-    assert "kept unrecognised folder" in caplog.text
+    assert snapshot(tmp_path) == before
+    assert "kept unrecognised folder" not in caplog.text
     assert store.load(plan_id)["status"] == "preview"
-    store.apply(plan_id)
-    assert kept.is_dir()
 
 
 def test_undo_syncs_the_plan_folder_before_replacing_a_journal(tmp_path: Path, monkeypatch) -> None:
