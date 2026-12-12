@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from jev_file_organizer.cache import cache_paths
 from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance, load_privacy_policy
 from jev_file_organizer.models import Decision, DecisionStatus, FileEvidence, FolderOption
@@ -162,3 +163,24 @@ def test_excluded_names_never_reach_the_classifier(tmp_path: Path) -> None:
     assert "Travel" in requested.options
     assert discovered.candidates == ["Travel"]
 
+
+def test_planning_drops_cache_entries_of_newly_excluded_files(tmp_path: Path) -> None:
+    (tmp_path / "Finance").mkdir()
+    (tmp_path / "keep.txt").write_text("keep-text", encoding="utf-8")
+    (tmp_path / "drop.txt").write_text("drop-text", encoding="utf-8")
+    create_plan(tmp_path, KeywordClassifier(), TextExtractor(tmp_path), 0.7)
+    assert any("drop-text" in path.read_text(encoding="utf-8") for path in cache_paths(tmp_path))
+    (tmp_path / ".jfo.toml").write_text('[privacy]\nexclude = ["drop.txt"]\n', encoding="utf-8")
+    privacy = load_privacy_policy(tmp_path)
+
+    create_plan(
+        tmp_path,
+        KeywordClassifier(),
+        TextExtractor(tmp_path, privacy=privacy),
+        0.7,
+        privacy=privacy,
+    )
+
+    cached = "".join(path.read_text(encoding="utf-8") for path in cache_paths(tmp_path))
+    assert "keep-text" in cached
+    assert "drop-text" not in cached

@@ -284,3 +284,27 @@ def test_candidates_omit_excluded_names(tmp_path: Path) -> None:
     assert "Travel" in result.stdout
     assert "Private" not in result.stdout
 
+
+def cached_text(root: Path) -> str:
+    return "".join(path.read_text(encoding="utf-8") for path in cache_paths(root))
+
+
+def test_newly_excluded_files_and_folders_leave_the_cache(tmp_path: Path) -> None:
+    (tmp_path / "Finance").mkdir()
+    (tmp_path / "keep.txt").write_text("keep-text", encoding="utf-8")
+    (tmp_path / "drop.txt").write_text("drop-text", encoding="utf-8")
+    (tmp_path / "Work" / "private").mkdir(parents=True)
+    (tmp_path / "Work" / "notes.txt").write_text("work-text", encoding="utf-8")
+    (tmp_path / "Work" / "private" / "x.txt").write_text("private-text", encoding="utf-8")
+    assert runner.invoke(app, ["payloads", str(tmp_path)]).exit_code == 0
+    assert "drop-text" in cached_text(tmp_path)
+    assert "private-text" in cached_text(tmp_path)
+
+    write_config(tmp_path, '[privacy]\nexclude = ["drop.txt", "private"]\n')
+    assert runner.invoke(app, ["payloads", str(tmp_path)]).exit_code == 0
+
+    cached = cached_text(tmp_path)
+    assert "keep-text" in cached
+    assert "work-text" in cached
+    assert "drop-text" not in cached
+    assert "private-text" not in cached
