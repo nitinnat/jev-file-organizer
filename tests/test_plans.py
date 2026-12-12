@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from jev_file_organizer import state
 from jev_file_organizer.models import Decision, DecisionStatus, ProposedFolder
 from jev_file_organizer.plans import PlanError, PlanStore
 
@@ -121,3 +122,40 @@ def test_undo_ignores_planted_in_tree_plans(tmp_path: Path) -> None:
 
     with pytest.raises(PlanError, match="no applied plans"):
         PlanStore(tmp_path).undo()
+
+
+def test_plan_ids_cannot_escape_the_plan_directory(tmp_path: Path) -> None:
+    with pytest.raises(PlanError, match="invalid plan id"):
+        PlanStore(tmp_path).undo("../../evil")
+    with pytest.raises(PlanError, match="invalid plan id"):
+        PlanStore(tmp_path).apply("../evil")
+
+
+def test_plan_file_must_match_its_id(tmp_path: Path) -> None:
+    store = PlanStore(tmp_path)
+    plan_id = preview(tmp_path)
+    impostor = "20000101-000000-abcdef"
+    (store.directory / f"{impostor}.json").write_bytes(
+        (store.directory / f"{plan_id}.json").read_bytes()
+    )
+
+    with pytest.raises(PlanError, match="does not match"):
+        store.apply(impostor)
+
+
+def test_undo_after_moving_the_root_explains_plan_keys(tmp_path: Path) -> None:
+    original = tmp_path / "original"
+    original.mkdir()
+    PlanStore(original).apply(preview(original))
+    moved = original.rename(tmp_path / "moved")
+
+    with pytest.raises(PlanError, match="absolute path"):
+        PlanStore(moved).undo()
+
+
+def test_state_directories_are_private(tmp_path: Path) -> None:
+    preview(tmp_path)
+    home = state.user_state_path("jfo")
+
+    for directory in [home, *(path for path in home.rglob("*") if path.is_dir())]:
+        assert directory.stat().st_mode & 0o777 == 0o700

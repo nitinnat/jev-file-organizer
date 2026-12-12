@@ -8,8 +8,12 @@ from platformdirs import user_cache_path, user_state_path
 from .config import APP_NAME
 
 
+def cache_home() -> Path:
+    return user_cache_path(APP_NAME)
+
+
 def cache_directory(root: Path) -> Path:
-    return user_cache_path(APP_NAME) / digest(root.resolve())
+    return cache_home() / digest(root.resolve())
 
 
 def plan_directory(root: Path) -> Path:
@@ -21,7 +25,8 @@ def digest(value: object) -> str:
 
 
 def write_private(path: Path, text: str) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for directory in reversed([d for d in (path.parent, *path.parent.parents) if not d.exists()]):
+        directory.mkdir(mode=0o700, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
         stream.write(text)

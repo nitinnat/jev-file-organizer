@@ -1,8 +1,9 @@
 import json
+import shutil
 from pathlib import Path
 
 from .models import FileEvidence
-from .state import cache_directory, digest, write_private
+from .state import cache_directory, cache_home, digest, write_private
 
 # claim: 2026-09-20-lightweight-local-metadata
 LEGACY_CACHE_NAME = ".jfo-cache.json"
@@ -151,7 +152,7 @@ class ExtractionCache:
         return self._stored[folder]
 
 
-def inspect_caches(root: Path) -> tuple[int, int, int, int]:
+def inspect_caches(root: Path) -> tuple[int, int, int, int, int]:
     paths = cache_paths(root)
     entries = classifications = size = 0
     for path in paths:
@@ -167,7 +168,7 @@ def inspect_caches(root: Path) -> tuple[int, int, int, int]:
                 entries += 1
                 records = entry.get("classifications", {})
                 classifications += len(records) if isinstance(records, dict) else 0
-    return len(paths), entries, classifications, size
+    return len(paths), entries, classifications, size, len(legacy_cache_paths(root))
 
 
 def clear_caches(root: Path) -> int:
@@ -175,6 +176,12 @@ def clear_caches(root: Path) -> int:
     for path in paths:
         path.unlink()
     return len(paths)
+
+
+def clear_all_caches() -> Path:
+    if (home := cache_home()).exists():
+        shutil.rmtree(home)
+    return home
 
 
 def cache_paths(root: Path) -> list[Path]:

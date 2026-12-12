@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,6 +10,8 @@ from .models import Decision, DecisionStatus, ProposedFolder
 from .state import plan_directory, write_private
 
 logger = logging.getLogger(__name__)
+
+PLAN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 
 
 class PlanError(RuntimeError):
@@ -52,7 +55,7 @@ class PlanStore:
             ],
             "decisions": [self._serialize_decision(decision) for decision in decisions],
         }
-        self._write(document)
+        self._write(plan_id, document)
         self._prune()
         logger.info("[PLAN] created id=%s decisions=%d", plan_id, len(decisions))
         return plan_id
@@ -93,13 +96,14 @@ class PlanStore:
 
         document["status"] = "applied"
         document["applied_at"] = datetime.now(UTC).isoformat()
-        self._write(document)
+        self._write(plan_id, document)
         return {"moves": len(completed), "folders": len(created), "id": plan_id}
 
     def undo(self, plan_id: str | None = None) -> dict[str, object]:
-        document = self.load(plan_id or self.latest("applied"))
+        plan_id = plan_id or self.latest("applied")
+        document = self.load(plan_id)
         if document["status"] != "applied":
-            raise PlanError(f"plan {document['id']} is {document['status']}, not applied")
+            raise PlanError(f"plan {plan_id} is {document['status']}, not applied")
         moves = [
             item for item in document["decisions"] if item["status"] == DecisionStatus.MOVE
         ]
@@ -128,28 +132,33 @@ class PlanStore:
 
         document["status"] = "undone"
         document["undone_at"] = datetime.now(UTC).isoformat()
-        self._write(document)
-        return {"moves": len(moves), "folders": removed, "id": document["id"]}
+        self._write(plan_id, document)
+        return {"moves": len(moves), "folders": removed, "id": plan_id}
 
     def load(self, plan_id: str) -> dict[str, object]:
+        if not PLAN_ID.fullmatch(plan_id):
+            raise PlanError(f"invalid plan id: {plan_id}")
         path = self.directory / f"{plan_id}.json"
         if not path.is_file():
             raise PlanError(f"plan not found: {plan_id}")
         document = json.loads(path.read_text(encoding="utf-8"))
+        if document.get("id") != plan_id:
+            raise PlanError(f"plan file does not match id: {plan_id}")
         if Path(document["root"]).resolve() != self.root:
             raise PlanError("plan belongs to a different root folder")
         return document
 
     def latest(self, status: str) -> str:
-        if not self.directory.exists():
-            raise PlanError(f"no {status} plans found")
         matches = []
         for path in self.directory.glob("*.json"):
             document = json.loads(path.read_text(encoding="utf-8"))
             if document.get("status") == status:
                 matches.append((path.stat().st_mtime_ns, str(document["id"])))
         if not matches:
-            raise PlanError(f"no {status} plans found")
+            raise PlanError(
+                f"no {status} plans found for {self.root}; plans are keyed by the folder's "
+                "absolute path, so run from its original location if it moved"
+            )
         return max(matches)[1]
 
     def _validate_apply(
@@ -200,10 +209,8 @@ class PlanStore:
             raise PlanError(f"plan path escapes root: {relative}")
         return path
 
-    def _write(self, document: dict[str, object]) -> None:
-        write_private(
-            self.directory / f"{document['id']}.json", json.dumps(document, indent=2)
-        )
+    def _write(self, plan_id: str, document: dict[str, object]) -> None:
+        write_private(self.directory / f"{plan_id}.json", json.dumps(document, indent=2))
 
     def _prune(self, keep: int = 20) -> None:
         paths = sorted(

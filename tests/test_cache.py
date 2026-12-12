@@ -4,7 +4,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from jev_file_organizer.cache import cache_paths, clear_caches
+from jev_file_organizer.cache import cache_paths, clear_caches, inspect_caches
 from jev_file_organizer.cli import app
 from jev_file_organizer.discovery import DiscoveryCorpus
 from jev_file_organizer.extraction import TextExtractor, limit_pages
@@ -238,7 +238,23 @@ def test_cache_clear_removes_legacy_files_but_not_symlinks(tmp_path: Path) -> No
     sentinel.write_text("{}", encoding="utf-8")
     (tmp_path / ".jfo-cache.json").symlink_to(sentinel)
 
+    assert inspect_caches(tmp_path)[4] == 1
     assert clear_caches(tmp_path) == 1
     assert not legacy.exists()
     assert os.path.islink(tmp_path / ".jfo-cache.json")
     assert sentinel.exists()
+
+
+def test_cache_clear_all_removes_caches_of_deleted_folders(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "notes.txt").write_text("meeting notes", encoding="utf-8")
+    runner = CliRunner()
+    runner.invoke(app, ["payloads", str(root)])
+    (root / "notes.txt").unlink()
+    root.rmdir()
+
+    result = runner.invoke(app, ["cache", "clear", "--all"])
+
+    assert result.exit_code == 0
+    assert cache_paths(root) == []

@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import click
@@ -42,7 +43,7 @@ def test_version_is_available_without_configuration() -> None:
     result = runner.invoke(app, ["--version"])
 
     assert result.exit_code == 0
-    assert result.stdout.strip() == "0.2.0"
+    assert result.stdout.strip() == version("jev-file-organizer")
 
 
 def test_doctor_reports_missing_credentials(tmp_path: Path, monkeypatch) -> None:

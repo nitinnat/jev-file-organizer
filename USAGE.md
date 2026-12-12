@@ -97,7 +97,7 @@ Undo the latest applied plan:
 jfo undo
 ```
 
-Undo restores the moved files and removes folders that JFO created if they are empty. It refuses to overwrite an occupied original path or restore a file that changed after it was moved.
+Undo restores the moved files and removes folders that JFO created if they are empty. It refuses to overwrite an occupied original path or restore a file that changed after it was moved. Plans are keyed by the organized folder's absolute path, so run `jfo undo` from the folder's original location; after moving or renaming the folder, JFO reports no applied plans.
 
 For a one-command preview and apply:
 
@@ -195,7 +195,9 @@ redact = ["(?i)account-[0-9]+"]
 
 `exclude` values are path globs relative to the organized root. `redact` values are regular expressions replaced with `[REDACTED]` before evidence enters the cache and again before a Jev request. Invalid regular expressions stop the run with an error.
 
-Use `jfo payloads .` to inspect the redacted payload evidence without contacting Jev. Add `--include-hidden` to audit hidden inputs too. Use `jfo cache inspect .` for cache counts and size, or `jfo cache clear .` to remove regenerable extraction and classification caches, including `.jfo-cache.json` files left in the folder by earlier versions. Plans, stored in your user state directory (`~/.local/state/jfo/plans` on Linux, `~/Library/Application Support/jfo/plans` on macOS), are left untouched. JFO no longer reads plans from an in-tree `.jfo/` folder; undo those with jfo 0.2.x or delete `.jfo/`.
+Use `jfo payloads .` to inspect the redacted payload evidence without contacting Jev. Add `--include-hidden` to audit hidden inputs too. Use `jfo cache inspect .` for cache counts and size, or `jfo cache clear .` to remove regenerable extraction and classification caches, including `.jfo-cache.json` files left in the folder by earlier versions. Plans, stored in your user state directory (`~/.local/state/jfo/plans` on Linux, `~/Library/Application Support/jfo/plans` on macOS), are left untouched. JFO no longer reads plans from an in-tree `.jfo/` folder; undo those with jfo 0.2.0 or delete `.jfo/`.
+
+Caches hold redacted extracted text and outlive the folders they describe. `jfo cache clear PATH` needs the folder to still exist; to remove every cache, including those of deleted or moved folders, run `jfo cache clear --all` or delete the cache directory (`~/.cache/jfo` on Linux, `~/Library/Caches/jfo` on macOS).
 
 ## Measure organizer performance
 
@@ -236,6 +238,7 @@ jfo -f "Finance, Travel"         Preview using supplied root destinations
 jfo candidates                   Explain local candidate generation
 jfo apply <plan-id>              Apply a saved and validated plan
 jfo undo                         Undo the latest applied plan
+jfo cache clear --all            Remove every JFO cache
 jfo configure                    Save a TypeSafe API key privately
 jfo doctor                       Check credentials and runtime dependencies
 jfo init --recursive             Create optional config templates

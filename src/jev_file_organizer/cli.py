@@ -301,20 +301,27 @@ def inspect_cache(
     """Summarize local caches without displaying cached content."""
     from .cache import inspect_caches
 
-    files, entries, classifications, size = inspect_caches(validated_root(path))
+    files, entries, classifications, size, legacy = inspect_caches(validated_root(path))
     console.print(
         f"{files} cache file(s), {entries} extraction(s), "
-        f"{classifications} classification(s), {size} bytes."
+        f"{classifications} classification(s), {size} bytes; "
+        f"{legacy} legacy in-tree cache file(s)."
     )
 
 
 @cache_app.command("clear")
 def clear_cache(
     path: Annotated[Path, typer.Argument(help="Folder whose caches will be removed.")] = Path("."),
+    everything: Annotated[
+        bool, typer.Option("--all", help="Remove every folder's cache, even for deleted folders.")
+    ] = False,
 ) -> None:
     """Remove regenerable JFO caches, leaving plans and user files untouched."""
-    from .cache import clear_caches
+    from .cache import clear_all_caches, clear_caches
 
+    if everything:
+        console.print(f"[green]Removed {clear_all_caches()}.[/green]")
+        return
     removed = clear_caches(validated_root(path))
     console.print(f"[green]Removed {removed} cache file(s).[/green]")
 
@@ -585,7 +592,7 @@ def plan_store(root: Path) -> PlanStore:
     if (root / ".jfo").exists():
         console.print(
             "[yellow]Legacy in-tree plans are no longer read; "
-            "undo them with jfo 0.2.x or delete .jfo/.[/yellow]"
+            "undo them with jfo 0.2.0 or delete .jfo/.[/yellow]"
         )
     return PlanStore(root)
 
