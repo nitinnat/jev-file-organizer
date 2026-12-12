@@ -608,7 +608,7 @@ def evaluate_command(
             decision.status = DecisionStatus.MOVE if accepted else DecisionStatus.LOW_CONFIDENCE
             decision.detail = format_route(route)
     cache = extractor.cache
-    render_plan(root, decisions, show_all=True, verbose=verbose)
+    render_plan(root, decisions, show_all=True, verbose=True)
     render_metrics(metrics)
     if cache.classification_hits:
         err_console.print(
@@ -907,7 +907,7 @@ def render_proposed_folders(root: Path, folders: list[ProposedFolder]) -> None:
 
 def render_plan(root: Path, decisions: list[Decision], show_all: bool, verbose: bool) -> None:
     moves = [decision for decision in decisions if decision.status == DecisionStatus.MOVE]
-    summary = Table(title="Plan summary", header_style="bold cyan")
+    summary = Table(title="Summary", header_style="bold cyan")
     summary.add_column("Outcome", overflow="fold")
     summary.add_column("Files", justify="right")
     for folder, count in Counter(
@@ -920,7 +920,15 @@ def render_plan(root: Path, decisions: list[Decision], show_all: bool, verbose: 
         summary.add_row(f"stays: {STAY_REASONS[status]}", str(count))
     console.print(summary)
 
-    rows = decisions if show_all else moves[:PREVIEW_ROWS]
+    rows = (
+        decisions
+        if show_all
+        else [
+            decision
+            for decision in decisions
+            if decision.status in {DecisionStatus.MOVE, DecisionStatus.COLLISION}
+        ][:PREVIEW_ROWS]
+    )
     if rows:
         table = Table(title="Organization preview", header_style="bold cyan")
         table.add_column("Status", no_wrap=True)
@@ -933,16 +941,16 @@ def render_plan(root: Path, decisions: list[Decision], show_all: bool, verbose: 
                 "—"
                 if decision.status == DecisionStatus.NO_MATCH and not decision.probabilities
                 else f"{decision.confidence:.2f}",
-                "cached"
-                if decision.extraction.startswith("cache:")
-                else "name only"
-                if decision.extraction.startswith("filename")
-                else "text",
+                evidence_label(decision.extraction),
                 file_cell(root, decision, verbose),
             )
         console.print(table)
-    if len(rows) < len(moves):
-        console.print(f"… {len(moves) - len(rows)} more (use --all)")
+    if hidden := len(decisions) - len(rows):
+        console.print(f"… {hidden} more (use --all)")
+
+
+def evidence_label(extraction: str) -> str:
+    return "name only" if extraction.removeprefix("cache:").startswith("filename") else "text"
 
 
 def file_cell(root: Path, decision: Decision, verbose: bool) -> Text:
@@ -955,10 +963,14 @@ def file_cell(root: Path, decision: Decision, verbose: bool) -> Text:
         )
         cell.append(f"\n→ {destination.relative_to(root)}")
     elif decision.status == DecisionStatus.COLLISION:
-        cell.append("\nexists — use --collision rename", style="red")
+        cell.append(
+            f"\n→ {decision.destination.parent.relative_to(root)} "
+            "(exists — use --collision rename)",
+            style="red",
+        )
     elif verbose and decision.destination:
         cell.append(f"\n(best guess: {decision.destination.parent.relative_to(root)})", style="dim")
-    if verbose and decision.detail:
+    if verbose and decision.detail and decision.status != DecisionStatus.COLLISION:
         cell.append(f"\n{decision.detail}", style="dim")
     return cell
 
@@ -968,7 +980,7 @@ def progress() -> Iterator["Progress"]:
     if not sys.stderr.isatty():
         yield lambda done, total, phase: None
         return
-    with Console(stderr=True).status("Scanning…") as status:
+    with err_console.status("Scanning…") as status:
         yield lambda done, total, phase: status.update(f"{PROGRESS_PHASES[phase]} {done}/{total}…")
 
 

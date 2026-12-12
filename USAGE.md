@@ -68,7 +68,7 @@ A normal run prints:
 
 - proposed folders, discovery confidence, supporting-file count, and candidate source;
 - a summary of how many files go to each destination and how many stay, and why;
-- one row per move with its status, confidence, evidence (`text`, `name only`, or `cached`), filename, and destination, up to 50 rows; `--all` shows every file, including those that stay;
+- one row per move or collision with its status, confidence, evidence (`text`, or `name only` when Jev judged the filename alone), filename, and destination, up to 50 rows; a final line counts the rows not shown, and `--all` shows every file, including those that stay;
 - the saved plan ID, elapsed time, approval count, and extraction-cache statistics.
 
 Files that stay show no destination. With `--verbose`, they show Jev's best guess, and every row shows its route and confidences. When no file qualifies, JFO prints `Nothing to move` and saves no plan. In a terminal, a progress line on standard error counts extracted and classified files.
@@ -263,7 +263,7 @@ jfo doctor
 
 - **Missing API key:** run `jfo configure` or export `TYPESAFE_API_KEY`.
 - **Jev request failed:** JFO prints the server's status and reason on standard error. A `401` means the key is wrong; run `jfo configure` or check `TYPESAFE_API_KEY`. When the server reports an unknown model or model not found, JFO also asks you to check `--model`; other `400` errors, such as a context limit, are about the request itself. Add `-v` for the full traceback.
-- **A file stays in place:** check its preview status. `low_confidence` and `no_match` are intentional abstentions.
+- **A file stays in place:** check its preview status with `--all`. `low conf` and `no match` are intentional abstentions; add `--verbose` to see Jev's best guess.
 - **A folder is not proposed:** lower neither the hard safety floor nor support requirements casually; first inspect `jfo candidates`, add a clear `.jfo.toml` candidate or rule, or supply the folder with `-f`.
 - **Stale extracted evidence:** run with `--refresh-cache`.
 - **Destination already exists:** choose `--collision rename`, or resolve the conflicting file yourself and preview again.

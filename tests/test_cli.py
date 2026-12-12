@@ -10,6 +10,7 @@ import click
 import httpx2
 import pytest
 from click.testing import _NamedTextIOWrapper
+from rich.console import Console
 from typer.main import get_command
 from typer.testing import CliRunner
 from typesafe_sdk import (
@@ -578,6 +579,9 @@ def test_abstentions_show_no_destination_and_save_no_plan(labeled_folder) -> Non
     assert "Finance" not in quiet.stdout
     assert "(best guess: Finance)" in normalized(verbose.stdout)
     assert "Nothing to move: 1 files stay where they are." in normalized(quiet.stdout)
+    hidden = runner.invoke(app, ["--path", str(root), "-t", "0.96"])
+    assert "invoice.txt" not in hidden.stdout
+    assert "… 1 more (use --all)" in click.unstyle(hidden.stdout)
     assert "Plan ID" not in quiet.stdout
     assert not list(PlanStore(root).directory.glob("*"))
 
@@ -595,18 +599,22 @@ def test_no_match_without_a_request_shows_no_confidence(tmp_path: Path, monkeypa
 
 @pytest.mark.parametrize(
     ("collision", "expected"),
-    [("skip", "exists — use --collision rename"), ("rename", "→ Finance/Taxes/invoice (1).txt")],
+    [
+        ("skip", "→ Finance/Taxes (exists — use --collision rename)"),
+        ("rename", "→ Finance/Taxes/invoice (1).txt"),
+    ],
 )
 def test_collision_rows_say_what_happens(labeled_folder, collision: str, expected: str) -> None:
     root = labeled_folder[0]
     (root / "Finance" / "Taxes" / "invoice.txt").write_text("older", encoding="utf-8")
 
     result = runner.invoke(
-        app, ["--path", str(root), "--no-discover", "--all", "--collision", collision]
+        app, ["--path", str(root), "--no-discover", "--collision", collision, "-v"]
     )
 
     assert result.exit_code == 0
     assert expected in normalized(result.stdout)
+    assert "destination already exists" not in result.stdout
 
 
 def test_apply_prints_the_plan_once(labeled_folder) -> None:
@@ -642,6 +650,7 @@ def test_progress_appears_only_when_stderr_is_a_terminal(
     labeled_folder, monkeypatch, tty: bool
 ) -> None:
     root = labeled_folder[0]
+    monkeypatch.setattr(cli, "err_console", Console(stderr=True, force_terminal=True))
     monkeypatch.setattr(
         _NamedTextIOWrapper, "isatty", lambda self: tty and self.name == "<stderr>"
     )
@@ -651,3 +660,31 @@ def test_progress_appears_only_when_stderr_is_a_terminal(
     assert result.exit_code == 0
     assert ("1/1…" in click.unstyle(result.stderr)) is tty
     assert "1/1…" not in result.stdout
+
+
+def test_evaluate_shows_the_predicted_folder_for_low_confidence_files(labeled_folder) -> None:
+    root, manifest, _, classifier = labeled_folder
+    classifier.confidences = {"Finance": 0.75, "Taxes": 0.95}
+    manifest.write_text(json.dumps({"expected": {"invoice.txt": None}}), encoding="utf-8")
+
+    result = runner.invoke(app, ["evaluate", str(root), "-m", str(manifest), "-t", "0.8"])
+
+    assert result.exit_code == 0
+    assert "(best guess: Finance)" in normalized(result.stdout)
+    assert "Plan summary" not in result.stdout
+
+
+def test_cached_filename_only_evidence_stays_labelled(labeled_folder, monkeypatch) -> None:
+    root = labeled_folder[0]
+
+    def unreadable(self, path: Path) -> tuple[str, str]:
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(TextExtractor, "_convert", unreadable)
+
+    first = runner.invoke(app, ["--path", str(root)])
+    second = runner.invoke(app, ["--path", str(root)])
+
+    assert first.exit_code == second.exit_code == 0
+    assert "Extraction cache: 1 hits" in click.unstyle(second.stdout)
+    assert "name only" in second.stdout

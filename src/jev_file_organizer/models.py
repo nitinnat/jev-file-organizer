@@ -8,7 +8,6 @@ class DecisionStatus(StrEnum):
     NO_MATCH = "no_match"
     LOW_CONFIDENCE = "low_confidence"
     COLLISION = "collision"
-    MOVED = "moved"
     MISSING = "missing"
 
 
