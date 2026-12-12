@@ -15,6 +15,7 @@ from .config import resolve_api_key, save_api_key
 from .folder_config import initialize_configs, load_guidance
 from .models import Decision, DecisionStatus, ProposedFolder
 from .plans import PlanError, PlanStore
+from .privacy import PrivacyError
 from .scanner import scan
 
 if TYPE_CHECKING:
@@ -210,11 +211,19 @@ def candidates(
     index = FolderIndex(folders)
     try:
         for batch in batches:
+            if privacy.excludes(root, batch.parent):
+                continue
             evidence = [
                 extractor.extract(file) for file in batch.files if not privacy.excludes(root, file)
             ]
             guidance = load_guidance(root, batch.parent)
-            corpus = build_corpus(evidence, batch.parent, index, guidance.candidate_names)
+            corpus = build_corpus(
+                evidence,
+                batch.parent,
+                index,
+                guidance.candidate_names,
+                eligible=privacy.allows_child(root, batch.parent),
+            )
             omitted += corpus.omitted_candidates
             rows.extend(
                 (batch.parent.relative_to(root), name, reason)
@@ -226,8 +235,12 @@ def candidates(
             )
             extractor.flush()
         extractor.cache.reconcile()
-    finally:
+    except PrivacyError as error:
+        privacy_error(error)
+    except BaseException:
         extractor.flush()
+        raise
+    extractor.flush()
 
     table = Table(title="Folder candidates sent to Jev", header_style="bold magenta")
     table.add_column("Parent")
@@ -263,6 +276,9 @@ def payloads(
     try:
         batches, _ = scan(root, include_hidden=include_hidden, include_without_destinations=True)
         for batch in batches:
+            if privacy.excludes(root, batch.parent):
+                excluded.extend(str(file.relative_to(root)) for file in batch.files)
+                continue
             guidance = load_guidance(root, batch.parent)
             folders = [
                 {
@@ -270,6 +286,7 @@ def payloads(
                     "description": read_folder_config(folder).description,
                 }
                 for folder in batch.destinations
+                if not privacy.excludes(root, folder)
             ]
             for file in batch.files:
                 if privacy.excludes(root, file):
@@ -290,8 +307,12 @@ def payloads(
                     )
                 )
         extractor.cache.reconcile()
-    finally:
+    except PrivacyError as error:
+        privacy_error(error)
+    except BaseException:
         extractor.flush()
+        raise
+    extractor.flush()
     console.print_json(data={"excluded": excluded, "payloads": outbound})
     console.print("[dim]No Jev request was made.[/dim]")
 
@@ -425,6 +446,8 @@ def evaluate_command(
         )
     except TypeSafeAPIError as error:
         api_error(error)
+    except PrivacyError as error:
+        privacy_error(error)
     finally:
         classifier.close()
 
@@ -532,6 +555,8 @@ def run(
         )
     except TypeSafeAPIError as error:
         api_error(error)
+    except PrivacyError as error:
+        privacy_error(error)
     finally:
         classifier.close()
 
@@ -686,6 +711,11 @@ def api_error(error: "TypeSafeAPIError") -> None:
 
 def plan_error(error: PlanError) -> None:
     console.print(f"[red]Plan operation refused:[/red] {error}")
+    raise typer.Exit(1)
+
+
+def privacy_error(error: PrivacyError) -> None:
+    console.print(f"[red]Privacy policy error:[/red] {error}")
     raise typer.Exit(1)
 
 

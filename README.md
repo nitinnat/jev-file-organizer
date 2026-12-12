@@ -189,13 +189,15 @@ Nothing else leaves your machine. Extraction runs locally: audio is not transcri
 
 The TypeSafe API key is stored in the operating system's user configuration directory with user-only permissions. You may instead provide `TYPESAFE_API_KEY` through the environment. JFO never loads `.env` files, including any in the folder being organized or its parents. Docker Compose separately loads this checkout's own `.env` into the container (see `compose.yaml`). Do not commit `.env` files.
 
-Credential files such as `.env`, private keys, and certificate bundles are excluded by default. Add project-specific rules to the root `.jfo.toml`:
+Credential files such as `.env`, private keys, and certificate bundles are excluded by default. Add project-specific rules to any `.jfo.toml`:
 
 ```toml
 [privacy]
 exclude = ["private/**", "**/secrets/**"]
 redact = ["(?i)customer-[0-9]+", "[A-Za-z0-9._%+-]+@example\\.com"]
 ```
+
+Exclude patterns are case-insensitive and match at any depth below the folder whose `.jfo.toml` declares them, so `private/*` also excludes `Work/private/x.txt`. A leading `/` anchors a pattern to the declaring folder, so `/private/*` excludes only that folder's `private` directory. `*` and `?` match within one path segment, `[...]` matches a character class, and `**` matches any number of segments. When a folder matches, everything beneath it is excluded, its `.jfo.toml` is not read, and it is never offered or proposed as a destination. Redaction patterns from every `.jfo.toml` outside excluded folders apply to the whole run.
 
 Run `jfo payloads . --include-hidden` to inspect the redacted evidence and context that may be sent to Jev; this command makes no Jev request. `jfo cache inspect .` summarizes local caches without displaying their contents, and `jfo cache clear .` removes only regenerable cache files.
 

@@ -1,9 +1,10 @@
 from pathlib import Path
 
+from jev_file_organizer.cache import cache_paths
 from jev_file_organizer.extraction import TextExtractor
-from jev_file_organizer.folder_config import FolderGuidance
+from jev_file_organizer.folder_config import FolderGuidance, load_privacy_policy
 from jev_file_organizer.models import Decision, DecisionStatus, FileEvidence, FolderOption
-from jev_file_organizer.organizer import create_plan
+from jev_file_organizer.organizer import create_intelligent_plan, create_plan
 from jev_file_organizer.plans import resolve_collisions
 
 
@@ -102,3 +103,84 @@ def test_collision_resolution_skips_existing_destination(tmp_path: Path) -> None
     assert decision.status == DecisionStatus.COLLISION
     assert source.exists()
     assert destination.read_text(encoding="utf-8") == "existing"
+
+
+def test_excluded_folder_is_not_a_destination(tmp_path: Path) -> None:
+    (tmp_path / "private").mkdir()
+    (tmp_path / ".jfo.toml").write_text('[privacy]\nexclude = ["private"]\n', encoding="utf-8")
+    (tmp_path / "memo.txt").write_text("private memo", encoding="utf-8")
+
+    decisions, _ = create_plan(
+        tmp_path,
+        KeywordClassifier(),
+        TextExtractor(tmp_path),
+        0.7,
+        privacy=load_privacy_policy(tmp_path),
+    )
+
+    assert decisions[0].destination is None
+
+
+class RecordingClassifier(KeywordClassifier):
+    def __init__(self) -> None:
+        self.options: list[str] = []
+        self.candidates: list[str] = []
+
+    def classify(self, parent, evidence, destinations, threshold, guidance):
+        self.options.extend(option.path.name for option in destinations)
+        return super().classify(parent, evidence, destinations, threshold, guidance)
+
+    def discover(self, parent, evidence, corpus, guidance, threshold, min_folder_files):
+        self.candidates.extend(corpus.candidate_names)
+        return []
+
+
+def test_excluded_names_never_reach_the_classifier(tmp_path: Path) -> None:
+    (tmp_path / ".jfo.toml").write_text(
+        '[discovery]\ncandidate_names = ["Private", "Travel"]\n[privacy]\nexclude = ["private"]\n',
+        encoding="utf-8",
+    )
+    for name in ("a.txt", "b.txt"):
+        (tmp_path / name).write_text("private memo", encoding="utf-8")
+    privacy = load_privacy_policy(tmp_path)
+
+    requested = RecordingClassifier()
+    create_intelligent_plan(
+        tmp_path,
+        requested,
+        TextExtractor(tmp_path),
+        0.7,
+        discover_folders=True,
+        requested_folders=("private", "Travel"),
+        privacy=privacy,
+    )
+    discovered = RecordingClassifier()
+    create_intelligent_plan(
+        tmp_path, discovered, TextExtractor(tmp_path), 0.7, discover_folders=True, privacy=privacy
+    )
+
+    assert "private" not in requested.options
+    assert "Travel" in requested.options
+    assert discovered.candidates == ["Travel"]
+
+
+def test_planning_drops_cache_entries_of_newly_excluded_files(tmp_path: Path) -> None:
+    (tmp_path / "Finance").mkdir()
+    (tmp_path / "keep.txt").write_text("keep-text", encoding="utf-8")
+    (tmp_path / "drop.txt").write_text("drop-text", encoding="utf-8")
+    create_plan(tmp_path, KeywordClassifier(), TextExtractor(tmp_path), 0.7)
+    assert any("drop-text" in path.read_text(encoding="utf-8") for path in cache_paths(tmp_path))
+    (tmp_path / ".jfo.toml").write_text('[privacy]\nexclude = ["drop.txt"]\n', encoding="utf-8")
+    privacy = load_privacy_policy(tmp_path)
+
+    create_plan(
+        tmp_path,
+        KeywordClassifier(),
+        TextExtractor(tmp_path, privacy=privacy),
+        0.7,
+        privacy=privacy,
+    )
+
+    cached = "".join(path.read_text(encoding="utf-8") for path in cache_paths(tmp_path))
+    assert "keep-text" in cached
+    assert "drop-text" not in cached

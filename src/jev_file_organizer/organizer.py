@@ -18,7 +18,7 @@ from .models import (
     Hop,
     ProposedFolder,
 )
-from .privacy import PrivacyPolicy
+from .privacy import PrivacyError, PrivacyPolicy
 from .scanner import child_folders, creatable, scan
 
 logger = logging.getLogger(__name__)
@@ -122,10 +122,14 @@ def create_intelligent_plan(
             guidance = load_guidance(root, parent)
             # claim: 2026-09-23-explicit-folder-option
             requested = requested_folders if parent == root else ()
-            child_paths = (
-                destinations[parent]
-                if parent in destinations
-                else child_folders(parent, include_hidden)
+            child_paths = tuple(
+                path
+                for path in (
+                    destinations[parent]
+                    if parent in destinations
+                    else child_folders(parent, include_hidden)
+                )
+                if not privacy.excludes(root, path)
             )
             existing = {path.name.casefold(): path for path in child_paths}
             destination_paths = (
@@ -149,6 +153,7 @@ def create_intelligent_plan(
                     for name in requested
                     if name.casefold() not in existing
                     and creatable(parent / name, include_hidden)
+                    and not privacy.excludes(root, parent / name)
                 ]
                 options.extend(
                     FolderOption(
@@ -159,7 +164,13 @@ def create_intelligent_plan(
                     for folder in proposed
                 )
             elif discover_folders and len(evidence) >= min_folder_files:
-                corpus = build_corpus(evidence, parent, index, guidance.candidate_names)
+                corpus = build_corpus(
+                    evidence,
+                    parent,
+                    index,
+                    guidance.candidate_names,
+                    eligible=privacy.allows_child(root, parent),
+                )
                 omitted_candidates += corpus.omitted_candidates
                 proposed = sorted(
                     classifier.discover(
@@ -235,13 +246,17 @@ def create_intelligent_plan(
                 )
 
                 next_parent = decision.destination.parent
-                if next_parent.is_dir():
+                if next_parent in child_paths:
                     pending.setdefault(next_parent, []).append(evidence_by_source[decision.source])
 
             extractor.flush()
         extractor.cache.reconcile()
-    finally:
+    except PrivacyError:
+        raise
+    except BaseException:
         extractor.flush()
+        raise
+    extractor.flush()
 
     decisions = [outcomes[source] for source in source_order]
     for decision in decisions:
