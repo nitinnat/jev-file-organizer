@@ -185,7 +185,7 @@ JFO uses Microsoft MarkItDown for every supported format. If a format is unsuppo
 
 MarkItDown may still process an entire document before JFO truncates the retained result. JFO stores reusable evidence in your user cache directory (`~/.cache/jfo/cache` on Linux, `~/Library/Caches/jfo/cache` on macOS), never inside the organized folder, keyed by filename, size, modification time, extraction settings, and cache version. Use `--refresh-cache` after changing extraction behavior or when you want to force conversion again.
 
-Jev receives filenames, bounded evidence, local word counts, candidate names and sources, and applicable rules or context. Nothing else leaves the machine, and audio is not transcribed. `.env`, private keys, and certificate bundles are excluded by default. Add root-level project rules when needed:
+Jev receives filenames, bounded evidence, local word counts, candidate names and sources, and applicable rules or context. Nothing else leaves the machine, and audio is not transcribed. `.env`, private keys, and certificate bundles are excluded by default. Add rules to any `.jfo.toml` when needed:
 
 ```toml
 [privacy]
@@ -193,7 +193,9 @@ exclude = ["private/**"]
 redact = ["(?i)account-[0-9]+"]
 ```
 
-`exclude` values are path globs relative to the organized root. `redact` values are regular expressions replaced with `[REDACTED]` before evidence enters the cache and again before a Jev request. Invalid regular expressions stop the run with an error.
+`exclude` values are case-insensitive path globs that match at any depth below the folder whose `.jfo.toml` declares them, gitignore-style. `*.kdbx`, `secrets`, `private/*`, and `./secret.txt` all match as the trailing part of a path, so the root's `private/*` also excludes `Work/private/x.txt`. A leading `/` anchors a pattern to the declaring folder: the root's `/private/*` excludes `private/x.txt` but not `Work/private/x.txt`. `*` and `?` match within one path segment, `[...]` matches a character class, and `**` matches zero or more segments. When a folder matches, its whole subtree is excluded, configuration files inside it are not read, and it is neither offered nor proposed as a destination, including names passed with `-f`.
+
+`redact` values are regular expressions replaced with `[REDACTED]` before evidence enters the cache and again before a Jev request. Patterns from every `.jfo.toml` outside excluded folders apply everywhere. Invalid regular expressions, or a pattern that takes longer than one second on a single value, stop the run with an error before anything unredacted is sent or cached. Each `.jfo.toml` key must have the documented type: `description` and `context` are strings, `[discovery]` and `[privacy]` are tables, and `rules`, `candidate_names`, `exclude`, and `redact` are lists of strings.
 
 Use `jfo payloads .` to inspect the redacted payload evidence without contacting Jev. Add `--include-hidden` to audit hidden inputs too. Use `jfo cache inspect .` for cache counts and size, or `jfo cache clear .` to remove that folder's regenerable extraction and classification caches. Plans, stored in your user state directory (`~/.local/state/jfo/plans` on Linux, `~/Library/Application Support/jfo/plans` on macOS), are left untouched. Earlier versions kept `.jfo-cache.json` files and `.jfo/plans/` inside the organized folder. JFO no longer reads or deletes them: review and reverse those moves manually or restore from a trusted backup, then delete `.jfo/` and any `.jfo-cache.json` files yourself.
 

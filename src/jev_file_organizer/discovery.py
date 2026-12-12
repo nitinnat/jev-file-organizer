@@ -1,6 +1,7 @@
 import re
 from bisect import bisect_left
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -99,6 +100,7 @@ def build_corpus(
     parent: Path,
     index: FolderIndex,
     configured_names: tuple[str, ...] = (),
+    eligible: Callable[[str], bool] = lambda name: True,
     max_words: int = 50,
     max_candidates: int = MAX_CANDIDATES,
 ) -> DiscoveryCorpus:
@@ -139,6 +141,7 @@ def build_corpus(
         if (
             variants & seen
             or not creatable(parent / cleaned)
+            or not eligible(cleaned)
             or index.reserves(parent, variants)
         ):
             return
