@@ -414,7 +414,10 @@ class FailingClassifier:
     [
         (
             TypeSafeAuthenticationError(
-                401, {"error": "Cannot authenticate with the provided API key"}, httpx2.Headers()
+                401,
+                {"error": "Cannot authenticate with the provided API key"},
+                httpx2.Headers({"x-typesafe-request-id": "req_0123456789abcdef"}),
+                endpoint="POST https://api.typesafe.example/v1/models/jev-latest/answers",
             ),
             [],
             ["401 Cannot authenticate with the provided API key", "jfo configure"],
@@ -433,6 +436,18 @@ class FailingClassifier:
             ),
             [],
             ["400 bad"],
+        ),
+        (
+            TypeSafeBadRequestError(
+                400, {"error": "Input exceeds context limit for jev-latest."}, httpx2.Headers()
+            ),
+            [],
+            ["400 Input exceeds context limit for jev-latest."],
+        ),
+        (
+            TypeSafeBadRequestError(400, "first line\nsecond line", httpx2.Headers()),
+            [],
+            ["400 first line second line"],
         ),
         (
             TypeSafeRateLimitError(429, {"error": "Slow down on nope-9"}, httpx2.Headers()),
@@ -457,7 +472,9 @@ def test_api_errors_print_the_server_reason_on_stderr(
     verbose = runner.invoke(app, ["--path", str(root), "-v", *arguments])
 
     assert quiet.exit_code == verbose.exit_code == 1
-    assert len(click.unstyle(quiet.stderr).strip().splitlines()) <= 3
+    lines = click.unstyle(quiet.stderr).strip().splitlines()
+    assert len(lines) <= 2
+    assert expected[0] in lines[0]
     assert all(text in normalized(quiet.stderr) for text in expected)
     assert ("--model:" in normalized(quiet.stderr)) is any("--model:" in text for text in expected)
     assert ("jfo configure" in quiet.stderr) is isinstance(error, TypeSafeAuthenticationError)
@@ -466,8 +483,9 @@ def test_api_errors_print_the_server_reason_on_stderr(
     assert "Traceback" in verbose.stderr
 
 
-def test_preview_hint_names_the_organized_path_on_one_line(labeled_folder) -> None:
-    root = labeled_folder[0].rename(labeled_folder[0].with_name("my sample"))
+@pytest.mark.parametrize("name", ["my sample", "audit-:smile:", "[bold]x"])
+def test_preview_hint_names_the_organized_path_on_one_line(labeled_folder, name: str) -> None:
+    root = labeled_folder[0].rename(labeled_folder[0].with_name(name))
 
     result = runner.invoke(app, ["--path", str(root)], env={"COLUMNS": "80"})
     plan_id = normalized(result.stdout).split("Plan ID: ")[1].split()[0]
@@ -479,25 +497,50 @@ def test_preview_hint_names_the_organized_path_on_one_line(labeled_folder) -> No
     )
 
 
+def test_preview_warnings_go_to_stderr(labeled_folder) -> None:
+    root = labeled_folder[0]
+    (root / "secret.txt").write_text("private", encoding="utf-8")
+    (root / ".jfo.toml").write_text('[privacy]\nexclude = ["secret.txt"]\n', encoding="utf-8")
+
+    result = runner.invoke(app, ["--path", str(root)])
+
+    assert result.exit_code == 0
+    assert "Excluded 1 file(s) by privacy policy." in normalized(result.stderr)
+    assert "Excluded" not in result.stdout
+    assert "Organization preview" in result.stdout
+
+
 @pytest.mark.parametrize(
-    ("tty", "arguments", "answer", "moved"),
+    ("stdin_tty", "stdout_tty", "arguments", "answer", "moved"),
     [
-        (True, [], "n\n", False),
-        (True, [], "y\n", True),
-        (True, ["--yes"], "", True),
-        (False, [], "", True),
+        (True, True, [], "n\n", False),
+        (True, True, [], "y\n", True),
+        (True, True, ["--yes"], "", True),
+        (True, False, [], "", True),
+        (False, True, [], "", True),
+        (False, False, [], "", True),
     ],
 )
-def test_apply_confirms_only_on_a_terminal(
-    labeled_folder, monkeypatch, tty: bool, arguments: list[str], answer: str, moved: bool
+def test_apply_confirms_only_when_stdin_and_stdout_are_terminals(
+    labeled_folder,
+    monkeypatch,
+    stdin_tty: bool,
+    stdout_tty: bool,
+    arguments: list[str],
+    answer: str,
+    moved: bool,
 ) -> None:
     root = labeled_folder[0]
-    monkeypatch.setattr(_NamedTextIOWrapper, "isatty", lambda self: tty)
+    monkeypatch.setattr(
+        _NamedTextIOWrapper, "isatty", lambda self: stdin_tty if self is sys.stdin else stdout_tty
+    )
 
     result = runner.invoke(app, ["--path", str(root), "--apply", *arguments], input=answer)
 
     assert result.exit_code == 0
-    assert ("Apply 1 moves and create 0 folders? [y/N]" in result.stdout) is (tty and not arguments)
+    assert ("Apply 1 moves and create 0 folders? [y/N]" in result.stdout) is (
+        stdin_tty and stdout_tty and not arguments
+    )
     assert (root / "invoice.txt").exists() is not moved
     if not moved:
         assert "jfo apply" in normalized(result.stdout)

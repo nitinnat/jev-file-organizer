@@ -88,7 +88,7 @@ For a one-command preview and apply:
 jfo --apply
 ```
 
-In a terminal, `--apply` asks before moving anything; add `--yes` to skip the prompt. Preview-first use is recommended until you know how JFO behaves on your files.
+`--apply` asks for confirmation only when the plan has moves and both standard input and standard output are terminals; redirecting either stream skips the prompt, and `--yes` skips it explicitly. Preview-first use is recommended until you know how JFO behaves on your files.
 
 Preview options go before any subcommand, as in `jfo --path ~/Inbox`. Subcommand options go after it, as in `jfo undo --path ~/Inbox`; JFO rejects `jfo --path ~/Inbox undo` rather than ignore the path.
 

@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import shlex
 import sys
 from datetime import UTC, datetime
@@ -30,8 +31,8 @@ if TYPE_CHECKING:
 
 MIN_THRESHOLD = 0.70
 PACKAGE_NAME = "jev-file-organizer"
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(stderr=True, emoji=False)
 app = typer.Typer(
     name="jfo",
     help="Plan, apply, and undo recursive file organization with Jev.",
@@ -329,7 +330,7 @@ def candidates(
     console.print(table)
     console.print(f"[dim]{len(rows)} candidates; no Jev request was made.[/dim]")
     if omitted:
-        console.print(
+        err_console.print(
             f"[yellow]{omitted} more candidates omitted "
             f"(limit {MAX_CANDIDATES} per folder).[/yellow]"
         )
@@ -556,7 +557,7 @@ def evaluate_command(
     render_plan(root, decisions, apply=False)
     render_metrics(metrics)
     if cache.classification_hits:
-        console.print(
+        err_console.print(
             f"[yellow]Latency includes {cache.classification_hits} cached "
             "classifications; it is not model latency.[/yellow]"
         )
@@ -642,12 +643,12 @@ def run(
 
     render_proposed_folders(root, result.proposed_folders)
     if result.omitted_candidates:
-        console.print(
+        err_console.print(
             f"[yellow]{result.omitted_candidates} more folder candidates not sent to Jev "
             "(limit reached).[/yellow]"
         )
     if result.excluded_files:
-        console.print(
+        err_console.print(
             f"[yellow]Excluded {len(result.excluded_files)} file(s) by privacy policy.[/yellow]"
         )
     store = plan_store(root)
@@ -702,10 +703,7 @@ def run(
         )
     if not should_apply and moved:
         target = "" if root == Path.cwd() else f" --path {shlex.quote(str(root))}"
-        console.print(
-            f"Run [cyan]jfo apply {plan_id}{escape(target)}[/cyan] to perform this exact plan.",
-            soft_wrap=True,
-        )
+        typer.echo(f"Run jfo apply {plan_id}{target} to perform this exact plan.")
 
 
 def validated_root(path: Path) -> Path:
@@ -799,13 +797,15 @@ def api_error(error: "TypeSafeError", model: str) -> None:
     )
 
     logging.getLogger(__name__).info("[JEV] request_failed", exc_info=error)
-    err_console.print(f"[red]Jev request failed:[/red] {escape(str(error))}")
+    err_console.print(
+        f"[red]Jev request failed:[/red] {escape(' '.join(str(error).split()))}", soft_wrap=True
+    )
     if isinstance(error, TypeSafeAuthenticationError):
         err_console.print(
             "Check your key with [cyan]jfo configure[/cyan] or [cyan]TYPESAFE_API_KEY[/cyan]."
         )
-    elif isinstance(error, TypeSafeBadRequestError | TypeSafeNotFoundError) and model in str(
-        error.body
+    elif isinstance(error, TypeSafeBadRequestError | TypeSafeNotFoundError) and re.search(
+        "unknown model|model not found", str(error.body), re.IGNORECASE
     ):
         err_console.print(f"Check the model passed to [cyan]--model[/cyan]: {escape(model)}")
     raise typer.Exit(1)

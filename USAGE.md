@@ -105,7 +105,7 @@ For a one-command preview and apply:
 jfo --apply
 ```
 
-When both input and output are a terminal, JFO shows the preview and asks `Apply N moves and create M folders? [y/N]`. Answering no keeps the saved plan and prints the `jfo apply <plan-id>` command for it. Add `--yes` or `-y` to skip the prompt; scripts and pipes are never prompted. Preview and explicit apply are recommended until you are comfortable with the results.
+When the plan has moves and both standard input and standard output are terminals, JFO shows the preview and asks `Apply N moves and create M folders? [y/N]`. Answering no keeps the saved plan and prints the `jfo apply <plan-id>` command for it. Redirecting either stream, as scripts and pipes do, skips the prompt; add `--yes` or `-y` to skip it explicitly. Preview and explicit apply are recommended until you are comfortable with the results.
 
 ## Organize another path
 
@@ -231,7 +231,7 @@ jfo doctor
 ```
 
 - **Missing API key:** run `jfo configure` or export `TYPESAFE_API_KEY`.
-- **Jev request failed:** JFO prints the server's status and reason on standard error. A `401` means the key is wrong; run `jfo configure` or check `TYPESAFE_API_KEY`. A `400` naming your model means `--model` is wrong. Add `-v` for the full traceback.
+- **Jev request failed:** JFO prints the server's status and reason on standard error. A `401` means the key is wrong; run `jfo configure` or check `TYPESAFE_API_KEY`. When the server reports an unknown model or model not found, JFO also asks you to check `--model`; other `400` errors, such as a context limit, are about the request itself. Add `-v` for the full traceback.
 - **A file stays in place:** check its preview status. `low_confidence` and `no_match` are intentional abstentions.
 - **A folder is not proposed:** lower neither the hard safety floor nor support requirements casually; first inspect `jfo candidates`, add a clear `.jfo.toml` candidate or rule, or supply the folder with `-f`.
 - **Stale extracted evidence:** run with `--refresh-cache`.
