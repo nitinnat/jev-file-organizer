@@ -12,6 +12,7 @@ from jev_file_organizer.models import Decision, DecisionStatus, FileEvidence, Fo
 from jev_file_organizer.organizer import create_intelligent_plan, create_plan
 from jev_file_organizer.plans import resolve_collisions
 from jev_file_organizer.privacy import PrivacyError
+from jev_file_organizer.scanner import child_folders, creatable, scan
 
 
 class KeywordClassifier:
@@ -290,3 +291,18 @@ def test_privacy_error_keeps_only_checkpointed_cache_entries(tmp_path: Path, mon
 
     [saved] = cache_paths(tmp_path)
     assert '"classifications"' in saved.read_text(encoding="utf-8")
+
+
+def test_plan_staging_folders_are_never_content_or_destinations(tmp_path: Path) -> None:
+    staging = tmp_path / ".jfo-20260101-000000-abcdef-Finance"
+    staging.mkdir()
+    (staging / "stray.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "Docs").mkdir()
+    (tmp_path / "a.txt").write_text("a", encoding="utf-8")
+
+    batches, folders = scan(tmp_path, include_hidden=True)
+
+    assert [batch.destinations for batch in batches] == [(tmp_path / "Docs",)]
+    assert staging not in folders
+    assert child_folders(tmp_path, include_hidden=True) == (tmp_path / "Docs",)
+    assert not creatable(tmp_path / ".jfo-20260101-000000-abcdef-Other", include_hidden=True)

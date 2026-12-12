@@ -455,12 +455,12 @@ def apply_saved(
 def undo_saved(
     plan_id: Annotated[
         str | None,
-        typer.Argument(help="Applied or interrupted plan ID; defaults to the latest applied plan."),
+        typer.Argument(help="Plan ID; defaults to an interrupted plan, else the last applied."),
     ] = None,
     path: PlanPath = Path("."),
     verbose: Verbose = False,
 ) -> None:
-    """Reverse an applied plan, or finish an interrupted undo, if no moved file changed."""
+    """Reverse an applied plan, or recover an interrupted one."""
     configure_logging(verbose)
     try:
         result = plan_store(validated_root(path)).undo(plan_id)
@@ -479,10 +479,7 @@ def undo_saved(
 
 
 @app.command("plans")
-def list_plans(
-    path: Annotated[Path, typer.Option("--path", "-p")] = Path("."),
-    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
-) -> None:
+def list_plans(path: PlanPath = Path("."), verbose: Verbose = False) -> None:
     """List saved plans for a folder, newest first."""
     configure_logging(verbose)
     root = validated_root(path)
