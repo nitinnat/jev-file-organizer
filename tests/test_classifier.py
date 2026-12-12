@@ -79,6 +79,19 @@ def test_jev_discovery_samples_at_most_200_files_round_robin_by_type(tmp_path: P
     assert states[0]["word_counts"] == [{"word": "sample", "count": 10_000, "documents": 10_000}]
 
 
+def test_jev_discovery_keeps_small_folder_samples_in_input_order(tmp_path: Path) -> None:
+    client = FakeDiscoveryClient()
+    classifier = JevClassifier.__new__(JevClassifier)
+    classifier._client = client
+    names = ["b.txt", "a.txt", "c.pdf"]
+    evidence = [FileEvidence(tmp_path / name, name, "markitdown") for name in names]
+    corpus = DiscoveryCorpus(words=(), candidate_names=("Docs",))
+
+    classifier.discover(tmp_path, evidence, corpus, FolderGuidance(), threshold=0.7, min_files=2)
+
+    assert client.state["files"] == [{"filename": name, "sample": name} for name in names]
+
+
 class FakeClassificationClient:
     def system_one(self, state, questions):
         values = (

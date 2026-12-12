@@ -32,10 +32,10 @@ def test_falls_back_when_markitdown_converter_crashes(tmp_path: Path) -> None:
     path.write_text('{"label": "Pokémon"}', encoding="utf-8")
     extractor = TextExtractor(tmp_path)
 
-    def fail_conversion(path: Path) -> None:
+    def fail_conversion(stream, stream_info) -> None:
         raise UnicodeDecodeError("ascii", b"\xff", 0, 1, "not ascii")
 
-    extractor._converter.convert_local = fail_conversion
+    extractor._converter.convert_stream = fail_conversion
 
     evidence = extractor.extract(path)
 
@@ -57,11 +57,62 @@ def test_large_text_is_converted_from_a_bounded_prefix(tmp_path: Path, monkeypat
     cached = TextExtractor(tmp_path, max_chars=100, privacy=privacy).extract(path)
 
     assert evidence.extraction == "markitdown"
-    assert evidence.content.startswith("| customer | note |")
-    assert "| acme | [REDACTED] |" in evidence.content
+    assert evidence.content.startswith("customer,note\nacme,[REDACTED]\n")
     assert "secret-" not in evidence.content
     assert cached.extraction == "cache:markitdown"
     assert cached.content == evidence.content
+
+
+def test_large_text_read_is_capped_at_the_size_limit(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(extraction, "MAX_CONVERT_BYTES", 1_000)
+    path = tmp_path / "notes.txt"
+    path.write_text("a" * 1_000 + "TAIL" * 500, encoding="utf-8")
+
+    evidence = TextExtractor(tmp_path, max_chars=100_000).extract(path)
+
+    assert evidence.content == "a" * 1_000
+
+
+def test_large_text_cut_mid_character_keeps_complete_characters(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(extraction, "MAX_CONVERT_BYTES", 1_000)
+    path = tmp_path / "menu.txt"
+    path.write_text("a" + "é" * 1_000, encoding="utf-8")
+
+    evidence = TextExtractor(tmp_path, max_chars=100).extract(path)
+
+    assert evidence.extraction == "markitdown"
+    assert evidence.content == "a" + "é" * 99
+
+
+def test_large_wide_csv_is_kept_as_bounded_text(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(extraction, "MAX_CONVERT_BYTES", 1_000)
+    path = tmp_path / "wide.csv"
+    path.write_text(",".join(f"c{index}" for index in range(500)) + "\n" * 5_000)
+
+    evidence = TextExtractor(tmp_path, max_chars=100).extract(path)
+
+    assert evidence.extraction == "markitdown"
+    assert evidence.content == ",".join(f"c{index}" for index in range(500))[:100]
+
+
+def test_cached_full_conversion_of_a_now_oversized_file_is_regenerated(
+    tmp_path: Path, monkeypatch
+) -> None:
+    large = tmp_path / "large.txt"
+    large.write_text("large file " * 200, encoding="utf-8")
+    small = tmp_path / "small.txt"
+    small.write_text("small file", encoding="utf-8")
+    warm = TextExtractor(tmp_path)
+    warm.extract(large)
+    warm.extract(small)
+    warm.flush()
+    monkeypatch.setattr(extraction, "MAX_CONVERT_BYTES", 1_000)
+    extractor = TextExtractor(tmp_path)
+
+    assert extractor.extract(large).extraction == "markitdown"
+    assert extractor.extract(small).extraction == "cache:markitdown"
 
 
 def test_other_large_formats_fall_back_to_filename(tmp_path: Path, monkeypatch) -> None:
@@ -74,6 +125,16 @@ def test_other_large_formats_fall_back_to_filename(tmp_path: Path, monkeypatch) 
 
     assert evidence.content == "quarterly-reports.zip"
     assert evidence.extraction == "filename_too_large"
+
+
+def test_non_regular_file_is_not_opened_for_conversion(tmp_path: Path) -> None:
+    fifo = tmp_path / "pipe.txt"
+    os.mkfifo(fifo)
+
+    evidence = TextExtractor(tmp_path).extract(fifo)
+
+    assert evidence.content == "pipe.txt"
+    assert evidence.extraction == "filename_unsupported"
 
 
 NETWORK_GUARDED_EXTRACT = """

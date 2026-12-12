@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Sequence
-from itertools import zip_longest
+from itertools import islice, zip_longest
 from pathlib import Path
 
 from typesafe_sdk import Noul, RetryPolicy, TypeSafeClient
@@ -18,6 +18,7 @@ from .privacy import PrivacyPolicy
 
 logger = logging.getLogger(__name__)
 CLASSIFICATION_PROMPT_VERSION = 2
+MAX_DISCOVERY_SAMPLES = 200
 
 
 class JevClassifier:
@@ -204,13 +205,15 @@ class JevClassifier:
         return getattr(self, "_privacy", PrivacyPolicy())
 
 
-MAX_DISCOVERY_SAMPLES = 200
-
-
 def discovery_samples(evidence: Sequence[FileEvidence]) -> list[FileEvidence]:
+    if len(evidence) <= MAX_DISCOVERY_SAMPLES:
+        return list(evidence)
     by_suffix: dict[str, list[FileEvidence]] = {}
     for item in sorted(evidence, key=lambda item: item.path):
         by_suffix.setdefault(item.path.suffix.lower(), []).append(item)
-    return [item for row in zip_longest(*by_suffix.values()) for item in row if item][
-        :MAX_DISCOVERY_SAMPLES
-    ]
+    return list(
+        islice(
+            (item for row in zip_longest(*by_suffix.values()) for item in row if item),
+            MAX_DISCOVERY_SAMPLES,
+        )
+    )
