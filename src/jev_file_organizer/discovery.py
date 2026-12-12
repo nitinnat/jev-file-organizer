@@ -37,6 +37,7 @@ FILETYPE_CATEGORIES = {
     "Software Installers": {".deb", ".dmg", ".exe", ".msi", ".pkg", ".rpm"},
     "Web Pages": {".htm", ".html"},
 }
+MAX_CANDIDATES = 16
 NAME_ALIASES = {
     "invoice": "Invoices",
     "policy": "Policies",
@@ -63,10 +64,10 @@ class DiscoveryCorpus:
 
 def build_corpus(
     evidence: list[FileEvidence],
-    existing_folders: tuple[Path, ...],
+    reserved: set[str],
     configured_names: tuple[str, ...] = (),
     max_words: int = 50,
-    max_candidates: int = 16,
+    max_candidates: int = MAX_CANDIDATES,
 ) -> DiscoveryCorpus:
     counts: Counter[str] = Counter()
     document_counts: Counter[str] = Counter()
@@ -94,12 +95,11 @@ def build_corpus(
         WordStat(word, count, document_counts[word])
         for word, count in counts.most_common(max_words)
     )
-    existing = {folder_key(path.name) for path in existing_folders}
     candidates: list[str] = []
     reasons: list[str] = []
 
     for name in configured_names:
-        add_candidate(candidates, reasons, name, "configured in .jfo.toml", existing)
+        add_candidate(candidates, reasons, name, "configured in .jfo.toml", reserved)
 
     categories = []
     for name, keywords in GENERAL_CATEGORIES.items():
@@ -116,14 +116,14 @@ def build_corpus(
             reasons,
             name,
             f"corpus term '{word}' appears in {documents} files",
-            existing,
+            reserved,
         )
 
     for name, suffixes in FILETYPE_CATEGORIES.items():
         matches = [(suffix, extensions[suffix]) for suffix in suffixes if extensions[suffix]]
         if sum(count for _, count in matches) >= 2:
             detail = ", ".join(f"{count} {suffix}" for suffix, count in sorted(matches))
-            add_candidate(candidates, reasons, name, detail, existing)
+            add_candidate(candidates, reasons, name, detail, reserved)
 
     repeated = {phrase: count for phrase, count in filename_phrases.items() if count >= 2}
     for phrase, count in sorted(
@@ -140,7 +140,7 @@ def build_corpus(
             reasons,
             NAME_ALIASES.get(phrase, phrase.title()),
             f"repeated in {count} filenames",
-            existing,
+            reserved,
         )
 
     return DiscoveryCorpus(
@@ -164,12 +164,12 @@ def add_candidate(
     reasons: list[str],
     name: str,
     reason: str,
-    existing: set[str],
+    reserved: set[str],
 ) -> None:
     cleaned = " ".join(name.split()).strip(" -_")
     if (
         not NAME_PATTERN.fullmatch(cleaned)
-        or folder_key(cleaned) in existing
+        or folder_key(cleaned) in reserved
         or folder_key(cleaned) in {folder_key(candidate) for candidate in candidates}
     ):
         return
@@ -177,5 +177,22 @@ def add_candidate(
     reasons.append(reason)
 
 
+def reserved_names(folders: tuple[Path, ...]) -> dict[Path, set[str]]:
+    keys = {path: folder_key(path.name) for path in folders}
+    lineage: dict[Path, set[str]] = {}
+    for path in folders:
+        lineage[path] = lineage.get(path.parent, set()) | {keys[path]}
+    subtree: dict[Path, set[str]] = {}
+    for path in reversed(folders):
+        subtree.setdefault(path, set()).add(keys[path])
+        subtree.setdefault(path.parent, set()).update(subtree[path])
+    return {path: lineage[path] | subtree[path] for path in folders}
+
+
 def folder_key(name: str) -> str:
-    return name.casefold().removesuffix("s").removesuffix("e")
+    key = name.casefold()
+    if key.endswith(("ses", "xes", "zes", "ches", "shes")):
+        return key[:-2]
+    if key.endswith("s") and not key.endswith(("ss", "us", "is")):
+        return key[:-1]
+    return key

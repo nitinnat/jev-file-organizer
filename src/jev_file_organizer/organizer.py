@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from .discovery import DiscoveryCorpus, build_corpus
+from .discovery import DiscoveryCorpus, build_corpus, reserved_names
 from .extraction import TextExtractor
 from .folder_config import FolderGuidance, load_guidance, read_folder_config
 from .models import (
@@ -51,7 +51,7 @@ class PlanningResult:
     proposed_folders: list[ProposedFolder]
     latency_seconds: float
     excluded_files: list[Path]
-    omitted_candidates: int = 0
+    omitted_candidates: int
 
 
 def create_plan(
@@ -109,7 +109,7 @@ def create_intelligent_plan(
                 pending[batch.parent] = [extractor.extract(path) for path in batch.files]
                 source_order.extend(batch.files)
 
-        known_folders = tree_folders(root, include_hidden)
+        reserved = reserved_names(tree_folders(root, include_hidden))
         # claim: 2026-10-03-complete-hierarchical-routing
         while pending:
             parent = min(
@@ -157,7 +157,7 @@ def create_intelligent_plan(
                     for folder in proposed
                 )
             elif discover_folders and len(evidence) >= min_folder_files:
-                corpus = build_corpus(evidence, known_folders, guidance.candidate_names)
+                corpus = build_corpus(evidence, reserved[parent], guidance.candidate_names)
                 omitted_candidates += corpus.omitted_candidates
                 proposed = sorted(
                     (

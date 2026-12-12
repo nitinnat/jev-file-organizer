@@ -124,7 +124,7 @@ def test_audio_is_never_transcribed_even_with_speech_recognition(tmp_path: Path)
 def test_limit_pages_keeps_text_before_first_slide_marker() -> None:
     content = "Deck title\n<!-- Slide number: 1 -->\nAgenda\n<!-- Slide number: 2 -->\nBudget"
 
-    limited = limit_pages(content, 2)
+    limited = limit_pages(content, 1)
 
     assert "Deck title" in limited
     assert "Agenda" in limited

@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from jev_file_organizer.discovery import DiscoveryCorpus, build_corpus
+from jev_file_organizer.discovery import DiscoveryCorpus, build_corpus, folder_key
 from jev_file_organizer.extraction import TextExtractor
 from jev_file_organizer.folder_config import FolderGuidance
 from jev_file_organizer.models import (
@@ -29,7 +29,7 @@ def test_corpus_sends_counts_and_builds_candidate_names(tmp_path: Path) -> None:
 
     corpus = build_corpus(
         evidence,
-        existing_folders=(),
+        reserved=set(),
         configured_names=("Vendor Bills",),
     )
 
@@ -52,7 +52,7 @@ def test_candidate_names_prefer_repeated_groups_and_supported_file_types(
         FileEvidence(tmp_path / "tool-two.dmg", "tool-two.dmg", "filename_unsupported"),
     ]
 
-    corpus = build_corpus(evidence, existing_folders=())
+    corpus = build_corpus(evidence, reserved=set())
 
     assert "Screenshots" in corpus.candidate_names
     assert "Software Installers" in corpus.candidate_names
@@ -64,7 +64,7 @@ def test_candidate_names_prefer_repeated_groups_and_supported_file_types(
 def test_existing_folder_names_are_not_proposed(tmp_path: Path) -> None:
     corpus = build_corpus(
         [FileEvidence(tmp_path / "invoice.txt", "invoice payment", "markitdown")],
-        existing_folders=(tmp_path / "Finance",),
+        reserved={folder_key("Finance")},
     )
 
     assert "Finance" not in corpus.candidate_names
@@ -79,7 +79,7 @@ def test_repeated_words_in_one_filename_count_as_one_file(tmp_path: Path) -> Non
                 "markitdown",
             )
         ],
-        existing_folders=(),
+        reserved=set(),
     )
 
     assert "Quarterly" not in corpus.candidate_names
@@ -217,8 +217,8 @@ def test_candidate_cap_keeps_content_categories_over_filename_noise(tmp_path: Pa
         for index, content in enumerate(contents)
     ]
 
-    capped = build_corpus(evidence, existing_folders=(), max_candidates=2)
-    uncapped = build_corpus(evidence, existing_folders=())
+    capped = build_corpus(evidence, reserved=set(), max_candidates=2)
+    uncapped = build_corpus(evidence, reserved=set())
 
     assert capped.candidate_names == ("Medical", "Travel")
     assert capped.omitted_candidates == 1
@@ -256,7 +256,7 @@ class RecordingClassifier:
                 (
                     option.path
                     for option in destinations
-                    if option.path.name.casefold().removesuffix("s") in item.content
+                    if folder_key(option.path.name) in item.content
                 ),
                 None,
             )
@@ -341,3 +341,35 @@ def test_proposed_folders_skip_existing_files_and_ignored_names(tmp_path: Path) 
     )
 
     assert [folder.path.name for folder in result.proposed_folders] == ["Travel"]
+
+
+def test_similar_folder_names_do_not_block_candidates(tmp_path: Path) -> None:
+    (tmp_path / "Travel" / "Plans").mkdir(parents=True)
+    write_files(tmp_path / "Travel", ["planes-one.txt", "planes-two.txt"], "boarding")
+    classifier = RecordingClassifier()
+
+    create_intelligent_plan(
+        tmp_path,
+        classifier,
+        TextExtractor(tmp_path, cache_enabled=False),
+        threshold=0.7,
+        discover_folders=True,
+    )
+
+    assert "Planes" in classifier.candidates[tmp_path / "Travel"]
+
+
+def test_folders_in_unrelated_branches_do_not_block_candidates(tmp_path: Path) -> None:
+    (tmp_path / "ProjectA" / "Docs").mkdir(parents=True)
+    write_files(tmp_path / "ProjectB", ["docs-one.txt", "docs-two.txt"], "overview")
+    classifier = RecordingClassifier()
+
+    create_intelligent_plan(
+        tmp_path,
+        classifier,
+        TextExtractor(tmp_path, cache_enabled=False),
+        threshold=0.7,
+        discover_folders=True,
+    )
+
+    assert "Docs" in classifier.candidates[tmp_path / "ProjectB"]

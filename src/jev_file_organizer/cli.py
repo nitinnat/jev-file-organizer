@@ -196,7 +196,7 @@ def candidates(
     include_hidden: Annotated[bool, typer.Option("--include-hidden")] = False,
 ) -> None:
     """Show every locally generated folder candidate before Jev filtering."""
-    from .discovery import build_corpus
+    from .discovery import MAX_CANDIDATES, build_corpus, reserved_names
     from .extraction import TextExtractor
 
     root = validated_root(path)
@@ -206,7 +206,7 @@ def candidates(
     )
     rows = []
     omitted = 0
-    known_folders = tree_folders(root, include_hidden)
+    reserved = reserved_names(tree_folders(root, include_hidden))
     try:
         for batch in scan(
             root,
@@ -217,7 +217,7 @@ def candidates(
                 extractor.extract(file) for file in batch.files if not privacy.excludes(root, file)
             ]
             guidance = load_guidance(root, batch.parent)
-            corpus = build_corpus(evidence, known_folders, guidance.candidate_names)
+            corpus = build_corpus(evidence, reserved[batch.parent], guidance.candidate_names)
             omitted += corpus.omitted_candidates
             rows.extend(
                 (batch.parent.relative_to(root), name, reason)
@@ -241,7 +241,10 @@ def candidates(
     console.print(table)
     console.print(f"[dim]{len(rows)} candidates; no Jev request was made.[/dim]")
     if omitted:
-        console.print(f"[yellow]{omitted} more candidates not sent (limit reached).[/yellow]")
+        console.print(
+            f"[yellow]{omitted} more candidates omitted "
+            f"(limit {MAX_CANDIDATES} per folder).[/yellow]"
+        )
 
 
 @app.command()

@@ -6,7 +6,7 @@ from .models import FileEvidence
 from .state import cache_directory, cache_home, digest, write_private
 
 # claim: 2026-09-20-lightweight-local-metadata
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 class ExtractionCache:

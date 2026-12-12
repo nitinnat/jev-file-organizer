@@ -127,6 +127,5 @@ def limit_pages(content: str, max_pages: int) -> str:
         return "\n\n".join(form_feed_pages[:max_pages]).strip()
     marked_pages = PAGE_MARKER.split(content)
     if len(marked_pages) > 1:
-        pages = marked_pages if marked_pages[0].strip() else marked_pages[1:]
-        return "".join(pages[:max_pages]).strip()
+        return (marked_pages[0] + "".join(marked_pages[1 : max_pages + 1])).strip()
     return content
