@@ -10,6 +10,10 @@ It can use folders you already have or propose new ones from repeated filenames,
 
 **[Read the complete usage guide](USAGE.md)** · [Roadmap](ROADMAP.md) · [Apache 2.0 license](LICENSE)
 
+<p align="center"><img src="docs/images/preview.svg" width="640" alt="jfo previewing a plan for a messy Downloads folder: proposed folders, a summary, and each move with its confidence"/></p>
+
+<p align="center"><i>A preview of a messy Downloads folder. Nothing moves until <code>jfo apply</code>, and <code>jfo undo</code> puts it all back.</i></p>
+
 ## Why JFO
 
 - **Preview first.** Running `jfo` does not move files.
